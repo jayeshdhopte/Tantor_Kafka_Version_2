@@ -58,6 +58,19 @@ class ReleaseValidationTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verifier.verify(self.package(Path(directory), mode))
 
+    def test_platform_keeps_the_dns_classifier_beside_the_executable_jar(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            main = root / "tantor-server-1.0.0.jar"
+            resolver = root / "tantor-server-1.0.0-dns-resolver.jar"
+            with zipfile.ZipFile(main, "w") as archive:
+                archive.writestr("BOOT-INF/classes/example.class", b"fixture")
+            with zipfile.ZipFile(resolver, "w") as archive:
+                archive.writestr("META-INF/services/java.net.spi.InetAddressResolverProvider", b"fixture")
+            executable, auxiliary = builder.backend_jars(root)
+            self.assertEqual(main, executable)
+            self.assertEqual([resolver], auxiliary)
+
     def test_git_snapshot_extraction_rejects_links_and_parent_paths(self):
         for name, link in [("../escape", False), ("linked", True)]:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:

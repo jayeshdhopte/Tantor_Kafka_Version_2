@@ -38,6 +38,18 @@ def manifest_files(root):
             for p in sorted(root.rglob("*")) if p.is_file() and p.name not in {"BUILD.json", "SHA256SUMS"}}
 
 
+def backend_jars(target):
+    jars = sorted(target.glob("*.jar"))
+    executable = []
+    for jar in jars:
+        with zipfile.ZipFile(jar) as archive:
+            if any(name.startswith("BOOT-INF/classes/") for name in archive.namelist()):
+                executable.append(jar)
+    if len(executable) != 1:
+        raise ValueError("Expected one Spring Boot executable backend JAR")
+    return executable[0], [jar for jar in jars if jar != executable[0]]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-commit", required=True)
@@ -88,11 +100,11 @@ def main():
         run([java, "-Dmaven.home=" + str(maven), "-Dclassworlds.conf=" + str(maven / "bin/m2.conf"),
              "-Dmaven.multiModuleProjectDirectory=" + str(source / "tantor-server"), "-classpath", launcher,
              "org.codehaus.plexus.classworlds.launcher.Launcher", "-q", "-DskipTests", "package"], source / "tantor-server", platformenv)
-        jars = [p for p in (source / "tantor-server/target").glob("*.jar") if not p.name.endswith(".original")]
-        if len(jars) != 1:
-            raise ValueError("Expected one executable backend JAR")
+        executable, auxiliary = backend_jars(source / "tantor-server/target")
         (payload / "backend").mkdir()
-        shutil.copy2(jars[0], payload / "backend/tantor-server.jar")
+        shutil.copy2(executable, payload / "backend/tantor-server.jar")
+        for jar in auxiliary:
+            shutil.copy2(jar, payload / "backend" / jar.name)
         run([args.node, args.npm_cli.resolve(), "ci", "--no-audit", "--no-fund"], source / "tantor-ui", env)
         run([args.node, args.npm_cli.resolve(), "run", "build"], source / "tantor-ui", env)
         shutil.copytree(source / "tantor-ui/dist", payload / "ui")
