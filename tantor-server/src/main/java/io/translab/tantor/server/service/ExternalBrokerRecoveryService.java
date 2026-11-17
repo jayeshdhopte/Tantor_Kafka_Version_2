@@ -40,6 +40,7 @@ public class ExternalBrokerRecoveryService {
     if (Set.of(JobStatus.PENDING, JobStatus.IN_PROGRESS).contains(job.getStatus()))
       return accepted(op);
     settle(id);
+    ExternalAddNodeAudit.actor(jdbc);
     jobs.retryExternalBrokerJob(op.jobId());
     jdbc.queryForObject(
         "select id from kf_external_broker_additions where id=? for update", UUID.class, id);

@@ -12,9 +12,9 @@ Each phase requires a demonstration and acceptance checks before moving forward.
 | 6. Separate processes | Two IDs and isolated configs/services/storage/logs; controller verified before broker | Both verified before healthy inventory publication; recovery retains admitted controller and resumes broker work |
 | 7. Release validation | Permissions, concurrency, old agents, unsupported clusters, failures, monitoring/audit/UI and compatible release artifacts | All supported layouts pass agreed scenarios with deployment/recovery documentation |
 
-## Current phase: 6 - separate-process implementation; live acceptance pending
+## Current phase: 7 - release validation; live acceptance pending
 
-On 17 November 2026 the user authorized Phase 6 development. External Broker + Controller now uses one frozen plan and parent operation, two reserved IDs and isolated standard process profiles, controller-first admission, broker recovery and atomic publication. Separate execution has its own default-off backend gates and external-agent opt-in. Earlier phases, including Phase 5, still require live acceptance; development advancement does not mark them accepted. Nothing was deployed or restarted. See [Phase 6 contract and acceptance](external-add-node-phase6.md). Phase 7 release validation remains next after the agreed demonstration and acceptance checks.
+On 17 November 2026 the user authorized Phase 7. The release validation adds transactional lifecycle audits, stronger stable-sample validation, concurrent reservation/compatibility/monitoring checks, full UI regressions and source/checksum-bound external/backend/UI candidate builds. A fresh read-only query of 194 still found zero external clusters. Earlier live phase acceptance and the final end-to-end/recovery matrix remain pending; no platform or agent was deployed/restarted. See [Phase 7 runbook](external-add-node-phase7.md) and [live evidence template](external-add-node-phase7-acceptance.json). Passing automated checks or preparing a release does not mark all seven phases live-accepted.
 
 ### Original Phase 1 scope (historical)
 

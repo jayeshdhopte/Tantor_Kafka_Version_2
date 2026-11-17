@@ -74,10 +74,12 @@ class ExternalBrokerAdditionDatabaseTest {
               } catch (Exception e) {
                 throw new RuntimeException(e);
               }
+              ExternalControllerDatabaseTest.auditSchema(jdbc);
               for (String resource :
                   java.util.List.of(
                       "/db/migration/V111__external_dynamic_controller_addition.sql",
-                      "/db/migration/V112__external_separate_process_addition.sql"))
+                      "/db/migration/V112__external_separate_process_addition.sql",
+                      "/db/migration/V113__external_add_node_lifecycle_audit.sql"))
                 try (var migration = getClass().getResourceAsStream(resource)) {
                   jdbc.execute(
                       new String(

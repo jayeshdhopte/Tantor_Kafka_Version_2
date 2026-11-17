@@ -46,38 +46,7 @@ class ExternalControllerDatabaseTest {
                     "external_controller_check_" + UUID.randomUUID().toString().replace("-", "");
                 jdbc.execute("create schema " + schema);
                 jdbc.execute("set local search_path to " + schema);
-                jdbc.execute(
-                    "create table kf_external_clusters(id uuid primary key,broker_count"
-                        + " integer,is_running boolean,status text);create table"
-                        + " kf_discovery_agents(id varchar(255) primary key,cluster_id uuid);create"
-                        + " table kf_jobs(id varchar(36) primary key,type varchar(64),status"
-                        + " varchar(32),resource_key varchar(255));create table kf_job_steps(id"
-                        + " uuid primary key,job_id varchar(36));create table"
-                        + " kf_external_add_node_previews(id uuid primary key,cluster_id"
-                        + " uuid,agent_id varchar(255),context_hash varchar(64),expires_at"
-                        + " timestamptz);create table kf_external_add_node_tasks(id uuid primary"
-                        + " key,preview_id uuid,status varchar(16),deadline timestamptz);create"
-                        + " table kf_external_cluster_nodes(id uuid primary key,cluster_id"
-                        + " uuid,agent_id varchar(255),node_id integer,host"
-                        + " varchar(255),config_file text,systemd_service text,is_broker"
-                        + " boolean,is_controller boolean,jmx_exporter_port integer,port"
-                        + " integer,install_dir text,data_dirs text,log_dirs text,can_manage_kafka"
-                        + " boolean,can_write_config boolean,can_restart boolean,last_seen"
-                        + " timestamptz);create table kf_external_service_tasks(id uuid primary"
-                        + " key,agent_id varchar(255),command varchar(40),status"
-                        + " varchar(32));create table kf_external_kafka_tasks(id uuid primary"
-                        + " key,agent_id varchar(255),command varchar(40),status varchar(32));");
-                for (String migration :
-                    List.of(
-                        "V109__external_broker_addition.sql",
-                        "V110__external_broker_verification_recovery.sql",
-                        "V111__external_dynamic_controller_addition.sql",
-                        "V112__external_separate_process_addition.sql"))
-                  try (var stream = getClass().getResourceAsStream("/db/migration/" + migration)) {
-                    assertNotNull(stream);
-                    jdbc.execute(
-                        new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
-                  }
+                install(jdbc);
                 UUID id = p.operationId(), clusterId = p.clusterId(), jobId = UUID.randomUUID();
                 jdbc.update(
                     "insert into kf_external_clusters values(?,1,true,'CONNECTED')", clusterId);
@@ -352,6 +321,23 @@ class ExternalControllerDatabaseTest {
                             1,
                             new ExternalControllerLedger.Verified(
                                 nativePlan.digest(), samples.subList(0, 2), Instant.now())));
+                var duplicate = new ArrayList<ExternalControllerLedger.Sample>();
+                for (var sample : samples)
+                  duplicate.add(
+                      new ExternalControllerLedger.Sample(
+                          samples.getFirst().inspectionId(),
+                          sample.controller(),
+                          sample.health(),
+                          sample.observedAt(),
+                          sample.brokerInspectionId()));
+                assertThrows(
+                    IllegalStateException.class,
+                    () ->
+                        ledger.verified(
+                            id,
+                            1,
+                            new ExternalControllerLedger.Verified(
+                                nativePlan.digest(), duplicate, Instant.now())));
                 ledger.verified(id, 1, verified);
                 var connection = DataSourceUtils.getConnection(source);
                 var before = connection.setSavepoint();
@@ -372,6 +358,12 @@ class ExternalControllerDatabaseTest {
                         UUID.class,
                         p.candidateHostId()));
                 assertEquals("PUBLISHING", ledger.get(id).state());
+                assertEquals(
+                    0,
+                    jdbc.queryForObject(
+                        "select count(*) from kf_audit_logs where"
+                            + " action='EXTERNAL_ADD_NODE_VERIFIED'",
+                        Integer.class));
                 doNothing().when(jobs).completeStep(eq(steps.get(5).getId()), anyString());
                 when(jobs.updateJobStatus(jobId, JobStatus.SUCCESS))
                     .thenAnswer(
@@ -382,6 +374,12 @@ class ExternalControllerDatabaseTest {
                         });
                 var published = ledger.publish(id, 1, steps.get(5).getId());
                 assertEquals("SUCCEEDED", published.state());
+                assertEquals(
+                    1,
+                    jdbc.queryForObject(
+                        "select count(*) from kf_audit_logs where"
+                            + " action='EXTERNAL_ADD_NODE_VERIFIED'",
+                        Integer.class));
                 assertEquals(published, ledger.publish(id, 1, steps.get(5).getId()));
                 assertEquals(
                     separate ? 4 : 3,
@@ -418,6 +416,52 @@ class ExternalControllerDatabaseTest {
                 throw new RuntimeException(failure);
               }
             });
+  }
+
+  static void auditSchema(JdbcTemplate jdbc) {
+    jdbc.execute(
+        "create table kf_audit_logs(id uuid primary key,event_category varchar(80) not null,action"
+            + " varchar(100) not null,resource_type varchar(80) not null,resource_id"
+            + " varchar(255),resource varchar(255),cluster_id uuid,status varchar(40) not"
+            + " null,details jsonb,origin varchar(80) not null,created_time timestamptz not"
+            + " null,host_id varchar(255),created_by varchar(128))");
+  }
+
+  static void install(JdbcTemplate jdbc) throws Exception {
+    auditSchema(jdbc);
+    jdbc.execute(
+        "create table kf_external_clusters(id uuid primary key,broker_count"
+            + " integer,is_running boolean,status text);create table"
+            + " kf_discovery_agents(id varchar(255) primary key,cluster_id uuid);create"
+            + " table kf_jobs(id varchar(36) primary key,type varchar(64),status"
+            + " varchar(32),resource_key varchar(255));create table kf_job_steps(id"
+            + " uuid primary key,job_id varchar(36));create table"
+            + " kf_external_add_node_previews(id uuid primary key,cluster_id"
+            + " uuid,agent_id varchar(255),context_hash varchar(64),expires_at"
+            + " timestamptz);create table kf_external_add_node_tasks(id uuid primary"
+            + " key,preview_id uuid,status varchar(16),deadline timestamptz);create"
+            + " table kf_external_cluster_nodes(id uuid primary key,cluster_id"
+            + " uuid,agent_id varchar(255),node_id integer,host"
+            + " varchar(255),config_file text,systemd_service text,is_broker"
+            + " boolean,is_controller boolean,jmx_exporter_port integer,port"
+            + " integer,install_dir text,data_dirs text,log_dirs text,can_manage_kafka"
+            + " boolean,can_write_config boolean,can_restart boolean,last_seen"
+            + " timestamptz);create table kf_external_service_tasks(id uuid primary"
+            + " key,agent_id varchar(255),command varchar(40),status"
+            + " varchar(32));create table kf_external_kafka_tasks(id uuid primary"
+            + " key,agent_id varchar(255),command varchar(40),status varchar(32));");
+    for (String migration :
+        List.of(
+            "V109__external_broker_addition.sql",
+            "V110__external_broker_verification_recovery.sql",
+            "V111__external_dynamic_controller_addition.sql",
+            "V112__external_separate_process_addition.sql",
+            "V113__external_add_node_lifecycle_audit.sql"))
+      try (var stream =
+          ExternalControllerDatabaseTest.class.getResourceAsStream("/db/migration/" + migration)) {
+        assertNotNull(stream);
+        jdbc.execute(new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+      }
   }
 
   static void blocked(JdbcTemplate jdbc, Runnable action) {

@@ -1,0 +1,99 @@
+{
+  "schemaVersion": "external-add-node-live-acceptance/v1",
+  "asOf": "2026-11-17",
+  "status": "PENDING_LIVE_ACCEPTANCE",
+  "external": true,
+  "sourceCommit": null,
+  "releaseSha256": null,
+  "platformClusterId": null,
+  "cases": [
+    {
+      "id": "broker_normal",
+      "layout": "BROKER",
+      "status": "PENDING",
+      "operationIds": [],
+      "jobIds": [],
+      "evidenceFiles": []
+    },
+    {
+      "id": "broker_format_start_interruption",
+      "layout": "BROKER",
+      "status": "PENDING",
+      "operationIds": [],
+      "jobIds": [],
+      "evidenceFiles": []
+    },
+    {
+      "id": "controller_normal",
+      "layout": "CONTROLLER",
+      "status": "PENDING",
+      "operationIds": [],
+      "jobIds": [],
+      "evidenceFiles": []
+    },
+    {
+      "id": "controller_lost_admission_response",
+      "layout": "CONTROLLER",
+      "status": "PENDING",
+      "operationIds": [],
+      "jobIds": [],
+      "evidenceFiles": []
+    },
+    {
+      "id": "separate_normal",
+      "layout": "SEPARATE",
+      "status": "PENDING",
+      "operationIds": [],
+      "jobIds": [],
+      "evidenceFiles": []
+    },
+    {
+      "id": "separate_broker_failure_after_admission",
+      "layout": "SEPARATE",
+      "status": "PENDING",
+      "operationIds": [],
+      "jobIds": [],
+      "evidenceFiles": []
+    },
+    {
+      "id": "publication_interruption",
+      "layout": "ALL",
+      "status": "PENDING",
+      "operationIds": [],
+      "jobIds": [],
+      "evidenceFiles": []
+    },
+    {
+      "id": "backend_and_agent_restart",
+      "layout": "ALL",
+      "status": "PENDING",
+      "operationIds": [],
+      "jobIds": [],
+      "evidenceFiles": []
+    },
+    {
+      "id": "foreign_partial_storage",
+      "layout": "ALL",
+      "status": "PENDING",
+      "operationIds": [],
+      "jobIds": [],
+      "evidenceFiles": []
+    },
+    {
+      "id": "permissions_and_concurrency",
+      "layout": "ALL",
+      "status": "PENDING",
+      "operationIds": [],
+      "jobIds": [],
+      "evidenceFiles": []
+    },
+    {
+      "id": "monitoring_audit_and_existing_feature_smoke",
+      "layout": "ALL",
+      "status": "PENDING",
+      "operationIds": [],
+      "jobIds": [],
+      "evidenceFiles": []
+    }
+  ]
+}

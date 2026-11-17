@@ -189,6 +189,7 @@ public class ExternalBrokerAdditionLedger {
       steps.add(step);
     }
     job = jobs.createJob(job, steps);
+    ExternalAddNodeAudit.actor(jdbc);
     jdbc.update(
         "insert into"
             + " kf_external_broker_additions(id,cluster_id,agent_id,job_id,request_key,request_digest,preview_id,node_id,plan)"
@@ -443,6 +444,7 @@ public class ExternalBrokerAdditionLedger {
     if (mutations == null || mutations > 0)
       throw conflict(
           "Candidate mutation was dispatched; reservation must be retained for reconciliation.");
+    ExternalAddNodeAudit.actor(jdbc);
     jdbc.update(
         "update kf_external_broker_additions set state='CANCELLED_SAFE',updated_at=now() where"
             + " id=?",

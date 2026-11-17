@@ -185,6 +185,7 @@ public class ExternalControllerLedger {
       steps.add(step);
     }
     job = jobs.createJob(job, steps);
+    ExternalAddNodeAudit.actor(jdbc);
     jdbc.update(
         "insert into"
             + " kf_external_controller_operations(id,cluster_id,agent_id,node_id,job_id,request_key,request_digest,broker_node_id)"
@@ -243,6 +244,7 @@ public class ExternalControllerLedger {
     if (Set.of(JobStatus.PENDING, JobStatus.IN_PROGRESS).contains(job.getStatus()))
       return accepted(op);
     settle(id);
+    ExternalAddNodeAudit.actor(jdbc);
     jobs.retryExternalBrokerJob(op.jobId());
     jdbc.update(
         "update kf_external_controller_operations set"
@@ -328,6 +330,7 @@ public class ExternalControllerLedger {
       throw new IllegalStateException(
           "Candidate changes were dispatched; preserve ownership and resume.");
     settle(id);
+    ExternalAddNodeAudit.actor(jdbc);
     jdbc.update(
         "update kf_external_controller_operations set state='CANCELLED_SAFE' where id=?", id);
     jobs.updateJobStatus(op.jobId(), JobStatus.FAILED);
@@ -479,6 +482,8 @@ public class ExternalControllerLedger {
       throw new IllegalStateException("Fresh stable controller evidence required.");
     Instant previous = null;
     String directory = null;
+    var inspectionIds = new HashSet<UUID>();
+    com.fasterxml.jackson.databind.JsonNode brokerDirectoriesBaseline = null;
     for (var sample : proof.samples()) {
       if (sample == null
           || sample.observedAt() == null
@@ -489,6 +494,9 @@ public class ExternalControllerLedger {
           || sample.health().isBlank())
         throw new IllegalStateException(
             "Three complete separated controller health samples required.");
+      if (sample.inspectionId() == null || !inspectionIds.add(sample.inspectionId()))
+        throw new IllegalStateException(
+            "Each stable sample needs an independent native inspection.");
       var task =
           jdbc.queryForMap(
               "select * from kf_external_controller_tasks where id=? and operation_id=? and"
@@ -504,12 +512,19 @@ public class ExternalControllerLedger {
               (String) task.get("parameters"),
               tasks.report(sample.inspectionId()));
       evidence.runningCandidate(nativeProof);
+      if (nativeProof.observedAt().isBefore(sample.observedAt().minusSeconds(30))
+          || nativeProof.observedAt().isAfter(sample.observedAt().plusSeconds(5)))
+        throw new IllegalStateException(
+            "Native controller inspection must accompany its health sample.");
       if (!"OBSERVER_STARTED".equals(ExternalControllerRecovery.checkpoint(nativeProof, true)))
         throw new IllegalStateException(
             "Controller tools or physical state are not stable for publication.");
       if (!"candidate:controller".equals(nativeProof.target()))
         throw new IllegalStateException("Controller publication needs a controller inspection.");
       if (p.layout() == KafkaExpansionWorkflow.Layout.SEPARATE) {
+        if (sample.brokerInspectionId() == null || !inspectionIds.add(sample.brokerInspectionId()))
+          throw new IllegalStateException(
+              "Each role needs an independent native inspection per sample.");
         var brokerTask =
             jdbc.queryForMap(
                 "select * from kf_external_controller_tasks where id=? and operation_id=? and"
@@ -528,9 +543,16 @@ public class ExternalControllerLedger {
           throw new IllegalStateException("Broker publication needs a broker inspection.");
         evidence.runningCandidate(brokerProof);
         if (!"OBSERVER_STARTED".equals(ExternalControllerRecovery.checkpoint(brokerProof, true))
-            || brokerProof.observedAt().isBefore(sample.observedAt().minusSeconds(30)))
+            || brokerProof.observedAt().isBefore(sample.observedAt().minusSeconds(30))
+            || brokerProof.observedAt().isAfter(sample.observedAt().plusSeconds(5)))
           throw new IllegalStateException("Fresh owned broker runtime and mounts are required.");
-        var brokerDirectories = brokerProof.state().path("directoryIds").elements();
+        var currentBrokerDirectories = brokerProof.state().path("directoryIds");
+        if (brokerDirectoriesBaseline != null
+            && !brokerDirectoriesBaseline.equals(currentBrokerDirectories))
+          throw new IllegalStateException(
+              "Broker directory identities changed during stable verification.");
+        brokerDirectoriesBaseline = currentBrokerDirectories.deepCopy();
+        var brokerDirectories = currentBrokerDirectories.elements();
         var controllerDirectories = new HashSet<String>();
         nativeProof
             .state()
