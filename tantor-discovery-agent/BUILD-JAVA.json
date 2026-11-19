@@ -1,16 +1,16 @@
 {
   "version": "3.4.0-dataservices.2-configchange.10-backupintegrity.1-rollingrestart.4.java-upgrade.1-cleanup.1-plugins.2-schema.1-an.5",
-  "source_commit": "54e49ff25873ea18061720cafc9b3d68ef183b47",
-  "source_tree_sha256": "b796312778097db737d5ad72cd575cfcaac6f2ade10171e67d94c98f7f1d4781",
+  "source_commit": "5e99397d44fdca1d248ca5d2608e2c5ad9fb35f2",
+  "source_tree_sha256": "a96e6c3a0f7317df2449425f28a91f718a32459d55aa60c318fb386d6ad9e327",
   "source_tree_hash_format": "SHA256 of sorted repository path + NUL + committed file bytes + NUL",
-  "build_identity": "54e49ff",
-  "deployment_status": "LOCAL_LAB_VERIFIED_NOT_PRODUCTION",
-  "built_utc": "2026-11-19T09:17:24.087664+00:00",
+  "build_identity": "5e99397d44fdca1d248ca5d2608e2c5ad9fb35f2",
+  "deployment_status": "HELD_NOT_INSTALLED",
+  "built_utc": "2026-11-19T11:23:26.907854+00:00",
   "verification": "JAVA_UPGRADE_VERIFICATION.md",
   "checksums": {
-    "tantor-discovery-agent-linux-amd64": "efa24bdb43960d94938ab188339f7e2369c2d483982f7b3623a2be93504cb4ef",
-    "tantor-discovery-agent-linux-arm64": "58a34e3d3922f67ab3b4e9399703969d77d53ce0ccdea85384f2aef8e80fd0fe",
-    "source-java-upgrade.1.tar.gz": "3a3481ef58269c559a17e1f86cf76a77fc6737dc3c64d5051446ce84296db9a1"
+    "tantor-discovery-agent-linux-amd64": "121335ac2494298aad99b23c347cb587c6d8ce8aa18547167124fbad1e3bc129",
+    "tantor-discovery-agent-linux-arm64": "d549a9a215066f3f68907489e71ac249285e2510befcf353d201f44950e20dd9",
+    "source-java-upgrade.1-merged-5e99397d.tar.gz": "d77daad62a7b5f4674386dcdaf1d51b46930e020080e488205dba991c98fb9b0"
   },
-  "built_from_bundled_source": true
+  "built_from_bundled_source": false
 }
