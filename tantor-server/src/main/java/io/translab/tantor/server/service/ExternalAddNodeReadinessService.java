@@ -348,7 +348,7 @@ public class ExternalAddNodeReadinessService {
         if (Boolean.TRUE.equals(n.getIsBroker())) rs.add("broker");
         if (Boolean.TRUE.equals(n.getIsController())) rs.add("controller");
       }
-      for (String host : policy.getClientProbeHostIds()) {
+      for (String host : policy.externalClientProbeHostIdsOrDefault()) {
         var matches =
             agents.findAll().stream()
                 .filter(a -> host.equals(a.getId()) || host.equals(a.getHostname()))
@@ -359,12 +359,13 @@ public class ExternalAddNodeReadinessService {
         clientIds.add(matches.getFirst().getId());
       }
       if (roles.size() > 128) throw conflict("Readiness probe scope exceeds 128 enrolled hosts.");
+      var kafkaEndpoints = new ArrayList<>(live.brokerEndpoints());
+      kafkaEndpoints.addAll(live.controllerEndpoints());
       for (var entry : roles.entrySet()) {
         var peer = agent(entry.getKey());
         requireAgent(peer);
         guardAgent(peer);
-        List<String> peerIps = ips(peer);
-        if (peerIps.isEmpty()) throw conflict("Peer has no registered numeric IP.");
+        String sourceIp = probeSourceAddress(peer, kafkaEndpoints);
         String token = UUID.randomUUID().toString();
         String role = String.join(",", entry.getValue()).toUpperCase(Locale.ROOT);
         peers.add(
@@ -372,7 +373,7 @@ public class ExternalAddNodeReadinessService {
                 "hostId",
                 peer.getId(),
                 "sourceIp",
-                peerIps.getFirst(),
+                sourceIp,
                 "roles",
                 role,
                 "token",
@@ -837,6 +838,27 @@ public class ExternalAddNodeReadinessService {
     } catch (Exception e) {
       return List.of();
     }
+  }
+
+  private String probeSourceAddress(DiscoveryAgent peer, List<String> kafkaEndpoints) {
+    var addresses = ips(peer);
+    if (addresses.isEmpty()) throw conflict("Peer has no registered numeric IP.");
+    for (String endpoint : kafkaEndpoints) {
+      String host = URI.create("tcp://" + endpoint).getHost().replace("[", "").replace("]", "");
+      String numeric = canonical(host);
+      if (addresses.contains(numeric)) return numeric;
+      if (host.equalsIgnoreCase(peer.getHostname())) {
+        try {
+          for (var resolved : InetAddress.getAllByName(host)) {
+            String address = canonical(resolved.getHostAddress());
+            if (addresses.contains(address)) return address;
+          }
+        } catch (UnknownHostException e) {
+          throw conflict("Kafka peer hostname could not be resolved for the route probe.");
+        }
+      }
+    }
+    return addresses.getFirst();
   }
 
   private void guardAgent(DiscoveryAgent a) {

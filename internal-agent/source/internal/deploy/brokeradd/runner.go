@@ -220,7 +220,7 @@ func run(ctx context.Context, command, hostID, base string, params map[string]st
 		if err = noSymlinks(filepath.Dir(configPath)); err != nil {
 			return "", err
 		}
-		if err = os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
+		if err = layout.CreateRuntimeDirectory(filepath.Dir(configPath)); err != nil {
 			return "", err
 		}
 		if err = prepareJmx(filepath.Dir(configPath), options, downloaders); err != nil {
@@ -264,6 +264,12 @@ func run(ctx context.Context, command, hostID, base string, params map[string]st
 			if err = empty(path); err != nil {
 				return "", err
 			}
+		}
+		if _, _, err = exec.Run(ctx, "runuser", "-u", p.RuntimeUser, "--", "bash", "-c",
+			`test -x "$1" && test -r "$2" && test -r "$3"`, "--",
+			filepath.Join(p.RuntimeHome(), "bin", "kafka-storage.sh"),
+			configPath, filepath.Join(filepath.Dir(configPath), "log4j2.xml")); err != nil {
+			return "", fmt.Errorf("broker runtime user cannot access the formatter or configuration: %w", err)
 		}
 		receipt.Phase = "FORMAT_INTENT"
 		if err = save(receiptPath, receipt); err != nil {
@@ -490,7 +496,9 @@ func writeOnce(path, content string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	_, err = file.WriteString(content)
+	if err = file.Chmod(mode); err == nil {
+		_, err = file.WriteString(content)
+	}
 	if err == nil {
 		err = file.Sync()
 	}

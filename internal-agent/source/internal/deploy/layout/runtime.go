@@ -121,6 +121,28 @@ func CheckDirectory(p string) error {
 	return nil
 }
 
+// CreateRuntimeDirectory makes newly owned directories traversable by the
+// service user, even when the agent is running with a restrictive umask.
+func CreateRuntimeDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("candidate directory is not canonical: %s", path)
+		}
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	if err := CreateRuntimeDirectory(filepath.Dir(path)); err != nil {
+		return err
+	}
+	if err := os.Mkdir(path, 0755); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0755)
+}
+
 // PrepareRuntime copies only verified bin/libs bytes into the selected active
 // installation. Existing differing files are never overwritten. Repeating this
 // after an interrupted copy is safe. Configurations and storage are not copied.
@@ -183,7 +205,7 @@ func PrepareRuntime(ctx context.Context, source, destination string) error {
 				if err := CheckDirectory(target); err != nil {
 					return err
 				}
-				return os.MkdirAll(target, 0755)
+				return CreateRuntimeDirectory(target)
 			}
 			if !info.Mode().IsRegular() || info.Size() > 256*1024*1024 || info.Size() < 0 {
 				return fmt.Errorf("unbounded Kafka runtime file")

@@ -49,11 +49,12 @@ class ExternalAddNodeReadinessDatabaseTest {
           var f = new ExternalAddNodeReadinessServiceTest();
           f.setup();
           f.scope.setAllowedHostIds(List.of("candidate", "peer"));
-          f.policy.setClientProbeHostIds(List.of("peer"));
+          f.policy.setClientProbeHostIds(List.of("internal-only-probe"));
+          f.policy.setExternalClientProbeHostIds(List.of("peer"));
           var peer = new DiscoveryAgent();
           peer.setId("peer");
           peer.setHostname("peer");
-          peer.setIpAddresses("[\"192.0.2.20\",\"192.0.2.21\"]");
+          peer.setIpAddresses("[\"10.244.0.1\",\"192.0.2.20\",\"192.0.2.21\"]");
           peer.setVersion(f.agent.getVersion());
           peer.setCanExecuteTasks(true);
           peer.setStatus("ONLINE");
@@ -141,7 +142,9 @@ class ExternalAddNodeReadinessDatabaseTest {
                     agent.getId(),
                     agent.getVersion(),
                     Instant.now(),
-                    agent == peer ? List.of("192.0.2.20", "192.0.2.21") : List.of("192.0.2.10"),
+                    agent == peer
+                        ? List.of("10.244.0.1", "192.0.2.20", "192.0.2.21")
+                        : List.of("192.0.2.10"),
                     true,
                     true,
                     true,
@@ -174,6 +177,7 @@ class ExternalAddNodeReadinessDatabaseTest {
           assertTrue(parameters.get("expiresAt") instanceof String);
           var peers = (List<?>) parameters.get("peerProbes");
           assertEquals("BROKER,CLIENT,CONTROLLER", ((Map<?, ?>) peers.getFirst()).get("roles"));
+          assertEquals("192.0.2.20", ((Map<?, ?>) peers.getFirst()).get("sourceIp"));
           var report =
               f.mapper
                   .createObjectNode()

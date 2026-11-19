@@ -17,6 +17,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -145,12 +146,15 @@ func TestNewBrokerUsesBrokerPropertiesAndKeepsFormatCheckpoint(t *testing.T) {
 	params["plan_digest"] = Digest(string(raw), params["server_properties"])
 	e := &fakeBrokerExecutor{plan: p, loseResult: true}
 	ctx := context.Background()
+	defer syscall.Umask(syscall.Umask(0077))
 	if _, err := run(ctx, "PREPARE_ADD_BROKER", p.HostID, base, params, e, config, units); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(config, p.OperationID, "broker.properties")
-	if _, err := os.Stat(path); err != nil {
+	if info, err := os.Stat(path); err != nil {
 		t.Fatal(err)
+	} else if info.Mode().Perm() != 0644 {
+		t.Fatalf("broker configuration has mode %04o", info.Mode().Perm())
 	}
 	if _, err := os.Stat(filepath.Join(config, p.OperationID, "server.properties")); !os.IsNotExist(err) {
 		t.Fatal("new plan used the legacy filename")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -22,8 +23,18 @@ func TestRuntimePreparationResumesAndRejectsForeignFilesAndSymlinks(t *testing.T
 	}
 	file := filepath.Join(source, "bin", "kafka-server-start.sh")
 	os.WriteFile(file, []byte("verified fixture"), 0755)
+	defer syscall.Umask(syscall.Umask(0077))
 	if e := PrepareRuntime(context.Background(), source, dest); e != nil {
 		t.Fatal(e)
+	}
+	for _, path := range []string{dest, filepath.Join(dest, "bin"), filepath.Join(dest, "libs")} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0755 {
+			t.Fatalf("runtime directory %s has mode %04o", path, info.Mode().Perm())
+		}
 	}
 	if e := PrepareRuntime(context.Background(), source, dest); e != nil {
 		t.Fatal("resume", e)

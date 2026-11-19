@@ -401,7 +401,9 @@ func writeExclusive(name, content string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.WriteString(content)
+	if err = f.Chmod(mode); err == nil {
+		_, err = f.WriteString(content)
+	}
 	if err == nil {
 		err = f.Sync()
 	}

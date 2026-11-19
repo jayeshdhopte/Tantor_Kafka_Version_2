@@ -19,10 +19,16 @@ public class AddNodeReadinessProperties {
     @Min(1) private int maxTopics = 1000;
     private List<Integer> allowedJavaMajors = List.of(17, 21);
     private List<String> clientProbeHostIds = List.of();
+    // An unset external list inherits the shared probe configuration.
+    private List<String> externalClientProbeHostIds;
     // Explicit candidate profile; never changes the runtime of existing services.
     private String candidateRuntimeUser = "";
     private String candidateJavaHome = "";
     private String candidateLogPath = "";
     private List<String> candidateDataPaths = List.of();
     private List<String> supportedKafkaVersions = List.of("4.1.0", "4.1.1", "4.1.2", "4.3.0");
+
+    public List<String> externalClientProbeHostIdsOrDefault() {
+        return externalClientProbeHostIds == null ? clientProbeHostIds : externalClientProbeHostIds;
+    }
 }

@@ -545,10 +545,7 @@ func configDirectory(dir string) error {
 	if err := configDirectory(parent); err != nil {
 		return err
 	}
-	if err := os.Mkdir(dir, 0755); err != nil && !os.IsExist(err) {
-		return err
-	}
-	return noLinks(dir)
+	return layout.CreateRuntimeDirectory(dir)
 }
 func candidateUnit(p Plan, c Process) string {
 	config := p.ConfigPath(c.Role)
