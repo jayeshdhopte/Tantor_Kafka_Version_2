@@ -1,12 +1,12 @@
 {
-  "version": "1.0.0-prod.17-dataservices.4-configchange.10-rollingrestart.1-livelogs.1-addnode.10.java-upgrade.1",
-  "source_commit": "a293fd74132695d6318dbd13d5f07276f1d5461c",
-  "build_date_utc": "2026-11-18T06:00:54Z",
+  "version": "1.0.0-prod.17-dataservices.4-configchange.10-rollingrestart.1-livelogs.1-addnode.11.java-upgrade.1",
+  "source_commit": "42a365e7e04a441aec174b8b6eaf99a9357d674f",
+  "build_date_utc": "2026-11-19T10:21:29Z",
   "go_version": "go version go1.24.2 windows/amd64",
   "checksums": {
-    "bin/tantor-agent-linux-amd64": "e7d6235e3119fc01dd87a00852d1b2a29e90870e142f9087e91c9a71bb9afb4d",
-    "bin/tantor-agent-linux-arm64": "fcd5c2fa7cbb4b0cdd29a3686c41cfe47fb71ac9a6853bc4ec6837b300f42c59",
-    "source-addnode.10.java-upgrade.1.tar.gz": "50bccb20fee7f5c5b12eef74870592334dd61d7265f2f4c3a72719ad4a2fb4ae"
+    "bin/tantor-agent-linux-amd64": "7a03d57b5359f3ff5bf5f9005e9187ad68bb7d252d6d2461d60b320d737f358c",
+    "bin/tantor-agent-linux-arm64": "08bf7c5ec8d848c920cae964c084177bd0a5d1f4c73fed0355eae4c14e33395a",
+    "source-addnode.11.java-upgrade.1.tar.gz": "efaa4b0684bf4e9181379a9deae435e13d3411cf5c8e7c0d1b9f6be8f208629a"
   },
   "deployment_status": "HELD_NOT_INSTALLED",
   "new_commands": [
