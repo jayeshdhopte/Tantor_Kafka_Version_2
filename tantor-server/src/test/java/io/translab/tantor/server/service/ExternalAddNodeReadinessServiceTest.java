@@ -139,6 +139,29 @@ class ExternalAddNodeReadinessServiceTest {
   }
 
   @Test
+  void omittedRackInheritsOnlyAnUnambiguousLivePolicy() {
+    var single = rackObservation(Set.of("rack1"), true);
+    var none = rackObservation(Set.of(""), true);
+    var multiple = rackObservation(Set.of("rack1", "rack2"), true);
+    assertEquals("rack1", ExternalAddNodeReadinessService.resolveBrokerRack(null, single));
+    assertEquals("", ExternalAddNodeReadinessService.resolveBrokerRack(null, none));
+    assertNull(ExternalAddNodeReadinessService.resolveBrokerRack(null, multiple));
+    assertNull(ExternalAddNodeReadinessService.resolveBrokerRack(null, rackObservation(Set.of("rack1"), false)));
+    assertEquals("rack2", ExternalAddNodeReadinessService.resolveBrokerRack("rack2", multiple));
+    assertNull(ExternalAddNodeReadinessService.resolveBrokerRack("", single));
+    var request = request();
+    assertDoesNotThrow(() -> ExternalAddNodeReadinessService.validate(
+        new ExternalAddNodeReadinessService.Request(
+            request.agentId(), request.hostIp(), request.parcelDir(), request.artifactId(),
+            request.brokerPort(), null, request.deploymentSettings())));
+  }
+
+  private static AddNodeKafkaReadiness.Observation rackObservation(Set<String> racks, boolean observed) {
+    return new AddNodeKafkaReadiness.Observation(
+        List.of(), Set.of(), List.of(), List.of(), "DYNAMIC", racks, observed);
+  }
+
+  @Test
   void hostBlockerCreatesNoKafkaConnectionOrTask() throws Exception {
     // create() reads back its persisted preview; a missing mock row is expected here.
     assertThrows(ResponseStatusException.class, () -> service.create(clusterId, request()));

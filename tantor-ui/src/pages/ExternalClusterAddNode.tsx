@@ -65,7 +65,6 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
   const [parcelDir, setParcelDir] = useState('/opt/tantor/parcels');
   const [artifactId, setArtifactId] = useState('');
   const [brokerPort, setBrokerPort] = useState(9092);
-  const [brokerRack, setBrokerRack] = useState('');
   const [readiness, setReadiness] = useState<Readiness | null>(null);
   const [readinessError, setReadinessError] = useState('');
   const [review, setReview] = useState<BrokerReview | null>(null);
@@ -111,7 +110,7 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
   const runChecks = async () => {
     invalidate(); const abort = new AbortController(); requestRef.current = abort; setChecking(true);
     try {
-      const response = await fetch(readinessUrl, { method: 'POST', signal: abort.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agentId: hostId, hostIp, parcelDir, artifactId, brokerPort, brokerRack, deploymentSettings: settings }) });
+      const response = await fetch(readinessUrl, { method: 'POST', signal: abort.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agentId: hostId, hostIp, parcelDir, artifactId, brokerPort, deploymentSettings: settings }) });
       const body = await response.json().catch(() => null);
       if (!response.ok) throw new Error(body?.message || `Readiness could not run (${response.status}).`);
       if (!body?.id || !Array.isArray(body.checks) || !Number.isFinite(Date.parse(body.expiresAt)) || body.deploymentEnabled !== false) throw new Error('The server returned invalid external readiness evidence.');
@@ -210,13 +209,12 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                       <label>Cached parcel directory<input aria-label="Cached parcel directory" value={parcelDir} disabled={checking} onChange={event => { invalidate(); setParcelDir(event.target.value); }} /></label>
                       <label>Approved artifact ID (optional)<input aria-label="Approved artifact ID" value={artifactId} disabled={checking} onChange={event => { invalidate(); setArtifactId(event.target.value); }} /></label>
                       <label>Broker listener port<input type="number" aria-label="Broker listener port" value={brokerPort} disabled={checking} onChange={event => { invalidate(); setBrokerPort(Number(event.target.value)); }} /></label>
-                      <label>Broker rack<input aria-label="Broker rack" value={brokerRack} disabled={checking} onChange={event => { invalidate(); setBrokerRack(event.target.value); }} /><small>Use the rack confirmed by the live cluster policy. Leave empty only for a cluster without racks.</small></label>
                     </div>
                     <button className="add-node-button" disabled={!canNavigate || checking || (readiness?.status === 'CHECKING' && Date.parse(readiness.expiresAt) > now)} onClick={() => void runChecks()}>{checking || (readiness?.status === 'CHECKING' && Date.parse(readiness.expiresAt) > now) ? <><Loader2 size={16} className="spin" /> Checking readiness…</> : 'Run readiness checks'}</button>
                     {readinessError && <p role="alert" className="add-node-notice error">{readinessError}</p>}
                     <p role="status">{readiness ? `Readiness: ${Date.parse(readiness.expiresAt) <= now ? 'EXPIRED' : readiness.status}. Evidence expires ${new Date(readiness.expiresAt).toLocaleTimeString()}.` : 'Readiness not run. Required checks must pass before continuing.'}</p>
                     {commonFresh && !freshPass && <p role="status">Common checks passed for controller review. The broker profile has blockers and cannot be deployed.</p>}
-                    <div className="add-node-table-wrap"><table className="add-node-table"><thead><tr><th>Required check</th><th>Status</th><th>Observation and next step</th></tr></thead><tbody>{readiness ? readiness.checks.map(check => <tr key={check.code}><th scope="row">{check.code} · {check.name}</th><td><span className="add-node-badge">{Date.parse(readiness.expiresAt) <= now ? 'EXPIRED' : check.status}</span></td><td><div>{display(check.observed)}</div>{check.status !== 'PASS' && <small>{check.remedy}</small>}</td></tr>) : pendingChecks.map(check => <tr key={check}><th scope="row">{check}</th><td><span className="add-node-badge">Not run</span></td><td>Run readiness checks to collect evidence.</td></tr>)}</tbody></table></div>
+                    <div className="add-node-table-wrap"><table className="add-node-table"><thead><tr><th>Required check</th><th>Status</th><th>Observation and next step</th></tr></thead><tbody>{readiness ? readiness.checks.filter(check => check.code !== 'RACK' || check.status !== 'PASS').map(check => <tr key={check.code}><th scope="row">{check.code} · {check.name}</th><td><span className="add-node-badge">{Date.parse(readiness.expiresAt) <= now ? 'EXPIRED' : check.status}</span></td><td><div>{display(check.observed)}</div>{check.status !== 'PASS' && <small>{check.remedy}</small>}</td></tr>) : pendingChecks.map(check => <tr key={check}><th scope="row">{check}</th><td><span className="add-node-badge">Not run</span></td><td>Run readiness checks to collect evidence.</td></tr>)}</tbody></table></div>
                     <p>No job, host assignment, node ID reservation or deployment authorization is created by these checks.</p>
                   </>}
                   {step === 3 && <fieldset className="add-node-roles"><legend className="add-node-sr-only">Kafka process layout</legend>

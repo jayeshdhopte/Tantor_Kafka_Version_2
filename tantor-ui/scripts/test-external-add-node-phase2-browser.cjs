@@ -13,7 +13,7 @@ const path = require('node:path');
  const context=await browser.newContext({viewport:{width:1440,height:1100}});
  const results=[];let mode='FAIL',posts=0,otherMutations=0,body,preview;
  const check=(code,status,observed)=>({code,name:code==='C15'?'Package SHA-256':'Live readiness observation',status,expected:'Current measured evidence',observed,remedy:status==='PASS'?'':'Resolve the difference and rerun checks.'});
- const newPreview=()=>({id:'preview-fixture',contextHash:'a'.repeat(64),status:mode==='FAIL'?'BLOCKED':'PASS',expiresAt:new Date(Date.now()+(mode==='EXPIRED'?500:120000)).toISOString(),checks:[check('C01','PASS','Existing cluster ID verified'),check('C15',mode==='FAIL'?'FAIL':'PASS',mode==='FAIL'?'Checksum mismatch — TEST DATA':'Approved SHA-256 verified — TEST DATA')],deploymentEnabled:false});
+ const newPreview=()=>({id:'preview-fixture',contextHash:'a'.repeat(64),status:mode==='FAIL'?'BLOCKED':'PASS',expiresAt:new Date(Date.now()+(mode==='EXPIRED'?500:120000)).toISOString(),checks:[check('C01','PASS','Existing cluster ID verified'),check('RACK','PASS','Candidate matches the live rack policy.'),check('C15',mode==='FAIL'?'FAIL':'PASS',mode==='FAIL'?'Checksum mismatch — TEST DATA':'Approved SHA-256 verified — TEST DATA')],deploymentEnabled:false});
  try {
   await context.route('**/src/main.tsx*',route=>route.fulfill({contentType:'application/javascript',body:`import '/src/index.css';import React from '${react}';import ReactDOM from '${react.replace('/react.js','/react-dom_client.js')}';import{BrowserRouter,Routes,Route}from '${router}';import{AuthContext}from '/src/contexts/authContextDef.ts';import{ExternalClusterAddNode}from '/src/pages/ExternalClusterAddNode.tsx';ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(AuthContext.Provider,{value:{decodedToken:{roles:['admin']}}},React.createElement(BrowserRouter,null,React.createElement(Routes,null,React.createElement(Route,{path:'/external-clusters/:id/add-node',element:React.createElement(ExternalClusterAddNode)})))));`}));
   await context.route('**/api/**',async route=>{
@@ -33,6 +33,10 @@ const path = require('node:path');
   await page.goto(origin+'/external-clusters/demo/add-node');await page.getByLabel('Target external host',{exact:true}).selectOption('candidate');await page.getByRole('button',{name:'Continue to checks',exact:true}).click();
   const next=page.getByRole('button',{name:'Continue to role',exact:true});assert(await next.isDisabled());results.push('Missing evidence blocks progression');
   await page.getByRole('button',{name:'Run readiness checks',exact:true}).click();await page.getByText('Checksum mismatch — TEST DATA',{exact:true}).waitFor();assert(await next.isDisabled());assert.equal(body.agentId,'candidate');assert.equal(body.hostIp,'192.0.2.10');assert.equal(body.deploymentSettings.brokerHeapXmx,'1G');results.push('Real API contract submitted; failed checksum displayed and blocks');
+  assert.equal(await page.getByLabel('Broker rack',{exact:true}).count(),0);
+  assert.equal(Object.hasOwn(body,'brokerRack'),false);
+  assert.equal(await page.getByText('Candidate matches the live rack policy.',{exact:true}).count(),0);
+  results.push('Rack handling stays in the backend without a wizard field or successful check row');
   await page.screenshot({path:path.join(output,'01-failed-checks-test-data.png'),fullPage:true});
   mode='PASS';await page.getByRole('button',{name:'Run readiness checks',exact:true}).click();await page.getByText('Approved SHA-256 verified — TEST DATA',{exact:true}).waitFor();assert(await next.isEnabled());results.push('Current PASS permits broker layout review');
   await page.getByLabel('Broker maximum heap',{exact:true}).fill('2G');assert(await next.isDisabled());await page.getByText('Readiness not run.',{exact:false}).waitFor();results.push('Changing a profile invalidates PASS immediately');

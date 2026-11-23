@@ -127,37 +127,36 @@ public class ExternalAddNodeReadinessService {
   }
 
   @Transactional
-  public Preview create(UUID clusterId, Request request, UUID ownerJob) {
-    validate(request);
-    if (json(request).getBytes(StandardCharsets.UTF_8).length > 65536)
+  public Preview create(UUID clusterId, Request requested, UUID ownerJob) {
+    validate(requested);
+    if (json(requested).getBytes(StandardCharsets.UTF_8).length > 65536)
       throw new IllegalArgumentException("Readiness request exceeds the bounded profile contract.");
     var cluster = cluster(clusterId);
-    var candidate = agent(request.agentId());
+    var candidate = agent(requested.agentId());
     // Serializes candidate previews without assigning/reserving the host.
     jdbc.queryForObject(
         "select id from kf_discovery_agents where id=? for update",
         String.class,
-        request.agentId());
+        requested.agentId());
     if (Boolean.TRUE.equals(
         jdbc.queryForObject(
             "select exists(select 1 from kf_external_add_node_tasks t join"
                 + " kf_external_add_node_previews p on p.id=t.preview_id where p.agent_id=? and"
                 + " t.status in ('PENDING','RUNNING') and t.deadline>now())",
             Boolean.class,
-            request.agentId())))
+            requested.agentId())))
       throw conflict(
           "A read-only inspection is already active for this candidate. Wait for completion or"
               + " expiry before rerunning.");
     UUID id = UUID.randomUUID();
     Instant started = Instant.now(), expires = started.plusSeconds(policy.getTtlSeconds());
-    String context = context(clusterId, request);
     var checks = new ArrayList<Check>();
     var observed =
         (ownerJob == null
                 ? inspection.candidates(clusterId)
                 : inspection.candidates(clusterId, ownerJob))
             .candidates().stream()
-                .filter(c -> c.agentId().equals(request.agentId()))
+                .filter(c -> c.agentId().equals(requested.agentId()))
                 .findFirst()
                 .orElseThrow(() -> conflict("Candidate is not enrolled."));
     checks.add(
@@ -166,7 +165,7 @@ public class ExternalAddNodeReadinessService {
             "External host ownership and opt-in",
             observed.blockers().isEmpty(),
             observed.blockers()));
-    boolean address = ips(candidate).contains(canonical(request.hostIp()));
+    boolean address = ips(candidate).contains(canonical(requested.hostIp()));
     checks.add(
         check(
             "ADDRESS",
@@ -186,6 +185,7 @@ public class ExternalAddNodeReadinessService {
               "A conflicting cluster operation exists"));
     }
     String staticVoters = "";
+    String resolvedRack = null;
     AddNodeKafkaReadiness.Observation live = null;
     AddNodeArtifactCatalog.Artifact artifact = null;
     if (checks.stream().allMatch(c -> "PASS".equals(c.status()))) {
@@ -233,16 +233,15 @@ public class ExternalAddNodeReadinessService {
         checks.addAll(live.checks());
         for (String endpoint : live.brokerEndpoints()) guardEndpoint(endpoint, clusterId);
         for (String endpoint : live.controllerEndpoints()) guardEndpoint(endpoint, clusterId);
+        resolvedRack = resolveBrokerRack(requested.brokerRack(), live);
         checks.add(
             check(
                 "RACK",
                 "Live broker rack policy",
-                live.rackObserved()
-                    && (request.brokerRack().isEmpty()
-                        ? live.brokerRacks().equals(Set.of(""))
-                        : live.brokerRacks().contains(request.brokerRack())),
-                "Requested rack must match the observed policy; a different rack requires explicit"
-                    + " policy support"));
+                resolvedRack != null,
+                resolvedRack != null
+                    ? "Candidate matches the live rack policy."
+                    : "The candidate's rack could not be verified. Ask an administrator to check the cluster's rack configuration."));
       } catch (ResponseStatusException e) {
         throw e;
       } catch (RuntimeException e) {
@@ -253,7 +252,7 @@ public class ExternalAddNodeReadinessService {
                 "Cluster identity, participants or Kafka observations could not be verified."));
       }
       try {
-        artifact = artifacts.resolve(cluster.getKafkaVersion(), request.artifactId());
+        artifact = artifacts.resolve(cluster.getKafkaVersion(), requested.artifactId());
         checks.add(
             check(
                 "ARTIFACT",
@@ -281,6 +280,12 @@ public class ExternalAddNodeReadinessService {
                 code,
                 "Live Kafka observation",
                 "Resolve candidate ownership, scope and live-cluster observations, then rerun."));
+    // Freeze the effective rack into the persisted request before hashing or planning.
+    Request request = new Request(
+        requested.agentId(), requested.hostIp(), requested.parcelDir(), requested.artifactId(),
+        requested.brokerPort(), Objects.toString(resolvedRack, Objects.toString(requested.brokerRack(), "")),
+        requested.deploymentSettings());
+    String context = context(clusterId, request);
     jdbc.update(
         "insert into"
             + " kf_external_add_node_previews(id,cluster_id,agent_id,context_hash,request,checks,created_at,expires_at)"
@@ -295,7 +300,8 @@ public class ExternalAddNodeReadinessService {
         Timestamp.from(expires));
     if (live != null
         && artifact != null
-        && checks.stream().allMatch(c -> "PASS".equals(c.status()))) {
+        // Rack evidence gates broker execution, while controller-only checks still need host observations.
+        && checks.stream().allMatch(c -> "RACK".equals(c.code()) || "PASS".equals(c.status()))) {
       var p = request.deploymentSettings();
       Map<String, Object> payload = new LinkedHashMap<>();
       payload.put("schemaVersion", "add-node/v1");
@@ -609,6 +615,16 @@ public class ExternalAddNodeReadinessService {
     if (!codes.equals(AGENT_CODES)) throw conflict("Required readiness evidence is missing.");
   }
 
+  static String resolveBrokerRack(String requested, AddNodeKafkaReadiness.Observation live) {
+    if (!live.rackObserved()) return null;
+    Set<String> racks = live.brokerRacks();
+    if ("".equals(requested)) return racks.equals(Set.of("")) ? "" : null;
+    if (requested != null) return racks.contains(requested) ? requested : null;
+    if (racks.size() != 1) return null;
+    String inherited = racks.iterator().next();
+    return inherited.matches("[A-Za-z0-9_.-]{0,128}") ? inherited : null;
+  }
+
   static void validate(Request r) {
     if (r == null
         || r.agentId() == null
@@ -618,8 +634,7 @@ public class ExternalAddNodeReadinessService {
         || canonical(r.hostIp()).isEmpty()
         || r.brokerPort() < 1024
         || r.brokerPort() > 65535
-        || r.brokerRack() == null
-        || !r.brokerRack().matches("[A-Za-z0-9_.-]{0,128}")
+        || (r.brokerRack() != null && !r.brokerRack().matches("[A-Za-z0-9_.-]{0,128}"))
         || r.deploymentSettings() == null)
       throw new IllegalArgumentException(
           "Provide an explicit registered host, listener and candidate profile.");
