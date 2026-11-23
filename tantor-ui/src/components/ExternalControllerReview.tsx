@@ -75,15 +75,16 @@ export function ExternalControllerReview({ clusterId, commonPreviewId, commonFre
   const frozen = busy || checking || Boolean(operation) || unknown;
   return <div>
     <h3>{separateProcesses ? 'Broker + Controller - separate processes' : 'Dynamic controller addition'}</h3>
-    <p>The new controller uses the existing Kafka cluster ID and exact version. It starts as an observer, catches up, then joins the voters. Existing brokers and controllers stay running. Static quorum expansion is unavailable in this external workflow.</p>
-    {separateProcesses && <p>One fresh host, two separate Kafka JVMs. Both retain the existing cluster ID and exact version, with separate IDs, broker.service/controller.service, configuration files, storage and logs. Both layouts are prepared first; the controller must be verified as a voter before the broker starts. Neither process is published until both pass stable health verification. Recovery preserves the admitted controller.</p>}
-    <p>Controller installation, configuration, storage, logs and JVM heap come from the profile reviewed in Common checks. These selected-layout checks independently verify the controller profile and every existing Kafka process.</p>
+    <p>The controller joins the dynamic quorum first. Existing services stay running.</p>
+    <details className="add-node-identity">
+      <summary>Listener, monitoring and parcel settings</summary>
     <div className="add-node-fields">
       <label>Controller listener port<input aria-label="Controller listener port" type="number" min={1} max={65535} value={port} disabled={frozen} onChange={event => { setPort(Number(event.target.value)); setPreview(null); }} /></label>
       <label>Controller monitoring port<input aria-label="Controller monitoring port" type="number" min={0} max={65535} placeholder="Inherit" value={controllerJmx} disabled={frozen} onChange={event => { setControllerJmx(event.target.value); setPreview(null); }} /><small>Leave empty to inherit. An existing exporter cannot be disabled.</small></label>
       {separateProcesses && <label>Broker monitoring port<input aria-label="Broker monitoring port" type="number" min={0} max={65535} placeholder="Inherit" value={brokerJmx} disabled={frozen} onChange={event => { setBrokerJmx(event.target.value); setPreview(null); }} /><small>Listener and monitoring ports must be distinct across both processes.</small></label>}
       <label className="full">Participant cached parcel directories<textarea aria-label="Participant cached parcel directories" value={parcels} disabled={frozen} onChange={event => { setParcels(event.target.value); setPreview(null); }} /><small>Use {'{}'} when participants use the same cached parcel directory as the candidate. Otherwise map enrolled agent IDs to their actual approved parcel directories.</small></label>
     </div>
+    </details>
     {!operation && !unknown && <button className="add-node-button" disabled={!commonFresh || frozen} onClick={() => void run()}>{busy || checking ? 'Checking selected-layout readiness…' : separateProcesses ? 'Run separate-process checks' : 'Run controller checks'}</button>}
     {preview && <>
       <p role="status">{separateProcesses ? 'Separate-process readiness' : 'Controller readiness'}: {Date.parse(preview.expiresAt) <= now ? 'EXPIRED' : preview.status}.</p>

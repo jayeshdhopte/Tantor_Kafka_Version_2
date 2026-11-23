@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, CircleAlert, Info, Loader2, RefreshCw, Server, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CircleAlert, Info, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { usePermissions } from '../hooks/usePermissions';
 import { useActiveClusterJobs } from '../hooks/useActiveClusterJobs';
 import { useAddNodeReadiness, type ReadinessCheck } from '../hooks/useAddNodeReadiness';
 import './ClusterAddNode.css';
-import { AddNodeDeploymentSettings, type DeploymentSettings } from '../components/AddNodeDeploymentSettings';
+import { AddNodeConfigurationSummary, AddNodeDeploymentSettings, type DeploymentSettings } from '../components/AddNodeDeploymentSettings';
 import { BrokerAdditionPlanReview } from '../components/BrokerAdditionPlanReview';
 import { ControllerAdditionPlanReview } from '../components/ControllerAdditionPlanReview';
 import { SeparateProcessAdditionPlanReview } from '../components/SeparateProcessAdditionPlanReview';
+
+import { AddNodeRolePicker } from '../components/AddNodeRolePicker';
+import { ADD_NODE_ROLES, ADD_NODE_STEPS, type AddNodeRole } from '../utils/kafkaDeploymentRoles';
 
 type Host = {
   id: string;
@@ -39,18 +42,6 @@ type Cluster = {
 };
 
 type Inventory = { cluster: Cluster; hosts: Host[] };
-const steps = ['Node details', 'Topology & Configuration Preview'];
-const readinessChecks = [
-  ['C09–C10', 'Agent and host identity', 'Intended machine, live reachability and supported task capabilities'],
-  ['C14–C15', 'Kafka package', 'Matching version, host availability and approved checksum'],
-  ['C16–C17', 'Java and runtime', 'Service-user Java compatibility, OS and service manager'],
-  ['C18–C19', 'Host resources', 'Available capacity, persistent mounts and permissions'],
-  ['C11–C13', 'Existing service and storage', 'No conflicting deployment or unexplained Kafka data'],
-  ['C20', 'Connectivity', 'DNS, broker routes and controller endpoints'],
-  ['C01–C08', 'Cluster readiness', 'Live identity, topology, feature state and partition/quorum health'],
-  ['C21', 'Other operations', 'Cluster and host reservations'],
-];
-
 function hostAddress(host: Host) {
   if (host.ipAddress) return host.ipAddress;
   if (!host.ipAddresses) return 'Address not reported';
@@ -96,7 +87,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
   const [step, setStep] = useState(1);
   const [previewRevision, setPreviewRevision] = useState(0);
   const [acknowledgedControllerCount, setAcknowledgedControllerCount] = useState<number>();
-  const [role, setRole] = useState<'broker' | 'controller' | 'separate'>('broker');
+  const [role, setRole] = useState<AddNodeRole>('broker');
   const readiness = useAddNodeReadiness(clusterId, hostId, previewRevision, deploymentSettings);
   const heading = useRef<HTMLHeadingElement>(null);
 
@@ -194,13 +185,13 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
               {blockingJob && <div className="add-node-notice warning" role="status"><CircleAlert size={18} /><span>A cluster operation is active. <Link to={`/jobs/${blockingJob.id}`}>View job</Link> before preparing another operation.</span></div>}
 
               <ol className="add-node-steps" aria-label="Add Node steps">
-                {steps.map((label, index) => <li key={label} className={index + 1 === step ? 'current' : index + 1 < step ? 'visited' : ''} aria-current={index + 1 === step ? 'step' : undefined}>
+                {ADD_NODE_STEPS.map((label, index) => <li key={label} className={index + 1 === step ? 'current' : index + 1 < step ? 'visited' : ''} aria-current={index + 1 === step ? 'step' : undefined}>
                   <span>{index + 1}</span>{label}
                 </li>)}
               </ol>
 
               <section className="add-node-panel" aria-labelledby="add-node-step-heading">
-                <h2 id="add-node-step-heading" ref={heading} tabIndex={-1}>{steps[step - 1]}</h2>
+                <h2 id="add-node-step-heading" ref={heading} tabIndex={-1}>{ADD_NODE_STEPS[step - 1]}</h2>
                 {step === 1 && <>
                   <p>Cluster settings are inherited. Selecting a host does not assign it to this cluster.</p>
                   <div className="add-node-fields">
@@ -214,12 +205,8 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                       })}
                     </select><small id="add-node-host-help">Only available hosts with a deployment agent can be selected. Review the configuration before running live prechecks.</small></label>
                   </div>
-                  <fieldset className="add-node-roles"><legend className="add-node-sr-only">Kafka process layout</legend>
-                    <label className={`add-node-role ${role === 'broker' ? 'selected' : ''}`}><span><input type="radio" name="add-node-role" value="broker" checked={role === 'broker'} onChange={() => selectRole('broker')} /><Server size={18} /><strong>Broker</strong></span><p>Stores partitions and serves producer and consumer traffic.</p><small>Broker-only execution</small></label>
-                    <label className={`add-node-role ${role === 'controller' ? 'selected' : ''}`}><span><input type="radio" name="add-node-role" value="controller" checked={role === 'controller'} onChange={() => selectRole('controller')} /><strong>Controller</strong></span><p>Participates in the metadata quorum.</p><small>Runtime and quorum validation required</small></label>
-                    <label className={`add-node-role ${role === 'separate' ? 'selected' : ''}`}><span><input type="radio" name="add-node-role" value="separate" checked={role === 'separate'} onChange={() => selectRole('separate')} /><strong>Broker + Controller</strong></span><p>Two separate processes with distinct identities and storage.</p><small>Controller-first execution after both process checks pass</small></label>
-                  </fieldset>
-                  {deploymentSettings && <AddNodeDeploymentSettings value={deploymentSettings} onChange={settings => { setDeploymentSettings(settings); setAcknowledgedControllerCount(undefined); }} disabled={Boolean(clusterBlocker || blockingJob)} />}
+                  <AddNodeRolePicker role={role} onChange={selectRole} disabled={!canPreview} />
+                  {deploymentSettings && <AddNodeDeploymentSettings value={deploymentSettings} role={role} onChange={settings => { setDeploymentSettings(settings); setAcknowledgedControllerCount(undefined); }} disabled={Boolean(clusterBlocker || blockingJob)} />}
                   {!inventory.hosts.some(host => !unavailableReason(host, cluster)) && <div className="add-node-notice warning">No eligible hosts are currently reported. Enroll or release a host in <Link to="/hosts">Hosts</Link>, then refresh inventory.</div>}
                   <details className="add-node-identity"><summary>Inherited Kafka identity</summary><code>{reported(cluster.kafkaClusterId)}</code><p>This is the Kafka cluster ID. Node IDs have not been allocated.</p></details>
                 </>}
@@ -227,17 +214,11 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                 {step === 2 && <>
                   <dl className="add-node-review">
                     <dt>Target host</dt><dd>{selectedHost?.hostname || hostId}<small>{selectedHost ? hostAddress(selectedHost) : ''}</small></dd>
-                    <dt>Process layout</dt><dd>{role === 'controller' ? 'Controller' : role === 'separate' ? 'Broker + Controller · two separate processes' : 'Broker'}</dd>
+                    <dt>Process layout</dt><dd>{ADD_NODE_ROLES.find(option => option.id === role)?.label}</dd>
                     <dt>Controllers</dt><dd>{reported(controllerCount)} existing · {typeof controllerCount === 'number' ? controllerCount + (role === 'broker' ? 0 : 1) : 'Unknown'} after addition</dd>
                     <dt>Kafka version</dt><dd>{reported(cluster.kafkaVersion)}</dd>
                     <dt>Kafka cluster ID</dt><dd><code>{reported(cluster.kafkaClusterId)}</code></dd>
-                    {deploymentSettings && <>
-                      <dt>Kafka installation</dt><dd>{deploymentSettings.installPath}</dd>
-                      <dt>Configuration directory</dt><dd>{deploymentSettings.configDirectory}</dd>
-                      <dt>Runtime</dt><dd>{deploymentSettings.runtimeUser} · {deploymentSettings.javaHome}</dd>
-                      {role !== 'controller' && <><dt>Broker</dt><dd><strong>broker.service · broker.properties</strong><small>Data {deploymentSettings.brokerDataPaths.join(', ')} · logs {deploymentSettings.brokerLogPath} · heap {deploymentSettings.brokerHeapXmx}</small></dd></>}
-                      {role !== 'broker' && <><dt>Controller</dt><dd><strong>controller.service · controller.properties</strong><small>Data {deploymentSettings.controllerDataPaths.join(', ')} · metadata {deploymentSettings.controllerMetadataPath} · logs {deploymentSettings.controllerLogPath} · heap {deploymentSettings.controllerHeapXmx}</small></dd></>}
-                    </>}
+                    {deploymentSettings && <AddNodeConfigurationSummary value={deploymentSettings} role={role} />}
                   </dl>
                   {confirmationRequired && <div className="add-node-notice warning">
                     <CircleAlert size={18} /><span>The existing quorum has {controllerCount} {controllerCount === 1 ? 'controller' : 'controllers'} and cannot tolerate the loss of a controller.
@@ -248,23 +229,12 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                   </div>}
                   <button className="add-node-button" disabled={!canPrecheck || readiness.running} onClick={runPrecheck}><ShieldCheck size={16} /> {readiness.preview || readiness.error ? 'Run Precheck Again' : 'Run Precheck'}</button>
                   {readiness.error && <div className="add-node-notice error" role="alert">{readiness.error} Rerun checks after resolving the issue.</div>}
-                  {readiness.preview && <p role="status">Preview: {readiness.expired ? 'Expired' : readiness.preview.status}. Valid until {new Date(readiness.preview.expiresAt).toLocaleTimeString()}. Results are invalidated by changes to the host or cluster context.</p>}
-                  {readiness.preview && <details className="add-node-identity"><summary>Inherited broker inspection inputs</summary><dl className="add-node-review">
-                    <dt>Runtime user</dt><dd>{reported(readiness.preview.brokerPlan.runtimeUser)}</dd>
-                    <dt>Data paths</dt><dd>{evidence(readiness.preview.brokerPlan.dataPaths)}</dd>
-                    <dt>Metadata path</dt><dd>{readiness.preview.brokerPlan.metadataPath ? reported(readiness.preview.brokerPlan.metadataPath) : 'Kafka default: first data path'}</dd>
-                    <dt>Application logs</dt><dd>{reported(readiness.preview.brokerPlan.logPath)}</dd>
-                    <dt>Quorum mode</dt><dd>{reported(readiness.preview.brokerPlan.quorumMode)}</dd>
-                  </dl></details>}
-                  {readiness.preview ? checkTable(readiness.preview.checks.filter(check => check.phase === 'COMMON')) : <>
-                  <div className="add-node-table-wrap"><table className="add-node-table">
-                    <thead><tr><th scope="col">Check</th><th scope="col">Required observation</th><th scope="col">Status</th></tr></thead>
-                    <tbody>{readinessChecks.map(([code, name, description]) => <tr key={code}><th scope="row">{name}<small>{code}</small></th><td>{description}</td><td><span className="add-node-badge">Not run</span></td></tr>)}</tbody>
-                  </table></div>
-                  </>}
-                  {readiness.running && <div className="add-node-loading" role="status"><Loader2 size={18} className="spin" /> Waiting for the enrolled agent and live checks…</div>}
-                  {(readiness.expired || readiness.preview?.status === 'STALE') && <div className="add-node-notice warning">Readiness evidence is no longer current. Run fresh checks.</div>}
-                  {readiness.preview && role !== 'controller' && checkTable(readiness.preview.checks.filter(check => check.phase === 'BROKER' && (check.code !== 'B_RACK' || check.status !== 'PASS')))}
+                  {readiness.running && <div className="add-node-loading" role="status"><Loader2 size={18} className="spin" /> Running precheck…</div>}
+                  {(readiness.expired || readiness.preview?.status === 'STALE') && <div className="add-node-notice warning">Precheck expired. Run it again before deploying.</div>}
+                  {readiness.preview && !readiness.running && <details className="add-node-identity" open={!precheckPassed}>
+                    <summary>Precheck results</summary>
+                    {checkTable(readiness.preview.checks.filter(check => (role !== 'controller' || check.phase === 'COMMON') && (check.code !== 'B_RACK' || check.status !== 'PASS')))}
+                  </details>}
                   {precheckPassed && <p role="status">{role === 'broker' ? 'Precheck successful.' : 'Common precheck successful. Complete the selected layout checks below.'}</p>}
                   {canPrecheck && role === 'separate' && <SeparateProcessAdditionPlanReview clusterId={clusterId} hostId={hostId} brokerRack={String(readiness.preview?.brokerPlan.brokerRack || '')} commonPreview={readiness.preview} onRefreshCommon={runPrecheck} commonRunning={readiness.running} commonError={readiness.error} acknowledgedControllerCount={acknowledgedControllerCount} />}
                   {canPrecheck && role === 'controller' && <ControllerAdditionPlanReview clusterId={clusterId} hostId={hostId} commonPreview={readiness.preview} onRefreshCommon={runPrecheck} commonRunning={readiness.running} commonError={readiness.error} acknowledgedControllerCount={acknowledgedControllerCount} />}

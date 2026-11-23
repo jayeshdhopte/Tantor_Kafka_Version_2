@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, CircleAlert, Info, Loader2, RefreshCw, Server } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CircleAlert, Info, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { usePermissions } from '../hooks/usePermissions';
 import { useActiveClusterJobs } from '../hooks/useActiveClusterJobs';
-import { AddNodeDeploymentSettings, type DeploymentSettings } from '../components/AddNodeDeploymentSettings';
+import { AddNodeConfigurationSummary, AddNodeDeploymentSettings, type DeploymentSettings } from '../components/AddNodeDeploymentSettings';
 import { ExternalControllerReview } from '../components/ExternalControllerReview';
 import { newRequestKey } from '../utils/addNodeRequestKey';
+import { AddNodeRolePicker } from '../components/AddNodeRolePicker';
+import { ADD_NODE_ROLES, ADD_NODE_STEPS, type AddNodeRole } from '../utils/kafkaDeploymentRoles';
 import './ClusterAddNode.css';
 
 type ExternalCluster = {
@@ -18,14 +20,12 @@ type ExternalHost = {
   lastHeartbeat?: string; fresh?: boolean; status?: string;
 };
 type Inventory = { cluster: ExternalCluster | null; hosts: ExternalHost[] };
-const steps = ['Select host', 'Common checks', 'Choose role', 'Review'];
 type ReadinessCheck = { code: string; name: string; status: string; expected: unknown; observed: unknown; remedy: string };
 type BrokerReview = { previewId: string; contextHash: string; expiresAt: string; planDigest: string; serviceName: string; configPath: string; executionEnabled: boolean; blockers: string[]; proposedPlan: { nodeId: number; kafkaClusterId: string; kafkaVersion: string; brokerRack: string } };
 type Accepted = { operationId: string; jobId: string; state: string; inventoryPublished?: boolean; error?: string };
 type Readiness = { id: string; contextHash?: string; status: string; expiresAt: string; checks: ReadinessCheck[]; deploymentEnabled: false; controllerCommonPassed?: boolean };
 const initialSettings: DeploymentSettings = { installPath: '/opt/tantor/kafka', configDirectory: '/opt/tantor/kafka/config', javaHome: '/usr/lib/jvm/java-21-openjdk', runtimeUser: 'kafka', brokerDataPaths: ['/opt/tantor-broker-storage/data'], brokerMetadataPath: '', brokerLogPath: '/opt/tantor-broker-storage/logs', brokerHeapXmx: '1G', controllerDataPaths: ['/opt/tantor-controller-storage/data'], controllerMetadataPath: '/opt/tantor-controller-storage/metadata', controllerLogPath: '/opt/tantor-controller-storage/logs', controllerHeapXmx: '1G' };
 const display = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value);
-const pendingChecks = ['Connectivity and agent capabilities', 'Kafka package and approved checksum', 'Java and JVM profile', 'Listener ports', 'Storage and host resources', 'Live cluster identity and health', 'Conflicting operations and reservations'];
 
 async function read<T>(url: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(url, { signal, cache: 'no-store' });
@@ -57,7 +57,7 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
   const [revision, setRevision] = useState(0);
   const [hostId, setHostId] = useState('');
   const [step, setStep] = useState(1);
-  const [role, setRole] = useState<'BROKER' | 'CONTROLLER' | 'SEPARATE'>('BROKER');
+  const [role, setRole] = useState<AddNodeRole>('broker');
   const [controllerAccepted, setControllerAccepted] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const [settings, setSettings] = useState<DeploymentSettings>(initialSettings);
@@ -142,7 +142,7 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
   const freshPass = Boolean(readiness?.status === 'PASS' && Date.parse(readiness.expiresAt) > now && readiness.checks.length > 0 && readiness.checks.every(check => check.status === 'PASS') && !activeJob);
   const commonFresh = freshPass || Boolean(readiness?.controllerCommonPassed && readiness.expiresAt && Date.parse(readiness.expiresAt) > now && ['PASS', 'BLOCKED'].includes(readiness.status) && !activeJob);
   useEffect(() => {
-    if (role !== 'BROKER' || step !== 4 || !previewId || !freshPass || accepted) return;
+    if (role !== 'broker' || step !== 2 || !previewId || !freshPass || accepted) return;
     const abort = new AbortController();
     void read<BrokerReview>(`/api/v1/ui/external-clusters/${encodeURIComponent(clusterId)}/add-node/broker-review/${encodeURIComponent(previewId)}`, abort.signal).then(value => {
       if (!value?.proposedPlan || value.previewId !== previewId || value.contextHash !== previewContext || !value.planDigest?.match(/^[a-f0-9]{64}$/) || !Number.isFinite(Date.parse(value.expiresAt)) || typeof value.executionEnabled !== 'boolean') throw new Error('Invalid broker review. Run fresh checks.');
@@ -173,13 +173,13 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
     } catch (failure) { if (!abort.signal.aborted) setReviewError(failure instanceof Error ? failure.message : 'Submission status unavailable.'); }
     finally { if (!abort.signal.aborted) setSubmitting(false); }
   };
-  const refresh = () => { invalidate(); setHostIp(''); setInventory(null); setError(''); setHostId(''); setStep(1); setRevision(value => value + 1); };
+  const refresh = () => { invalidate(); setHostIp(''); setInventory(null); setError(''); setHostId(''); setRole('broker'); setStep(1); setRevision(value => value + 1); };
   return <section className="add-node-page animate-fade-in" aria-labelledby="external-add-node-title">
     <nav className="add-node-breadcrumb" aria-label="Breadcrumb"><Link to="/clusters">Cluster</Link><span>/</span><span>{cluster?.name || 'External cluster'}</span><span>/</span><span aria-current="page">Add Node</span></nav>
     <header className="add-node-header"><div><h1 id="external-add-node-title">Add Node</h1><p>Add Node for an external Kafka cluster.</p></div>
-      {canManage && <button className="add-node-button" onClick={refresh} disabled={submitting || controllerAccepted || Boolean(accepted) || (!inventory && !error)}><RefreshCw size={16} /> Refresh inventory</button>}
+      {canManage && <button className="add-node-button" onClick={refresh} disabled={submitting || submissionUnknown || controllerAccepted || Boolean(accepted) || (!inventory && !error)}><RefreshCw size={16} /> Refresh inventory</button>}
     </header>
-    <div className="add-node-notice"><Info size={18} /><span><strong>External Add Node.</strong> Readiness checks observe the host and Kafka cluster. Deployment requires a passing review and release approval for the selected role. Inventory is published only after identity, membership and health verification.</span></div>
+    <div className="add-node-notice"><Info size={18} /><span><strong>External Add Node.</strong> The approved Kafka package must be cached on the selected host.</span></div>
     {!canManage ? <p className="add-node-notice error" role="alert">Administrator access is required to prepare a node addition.</p>
       : !clusterId ? <p role="alert">Select an external cluster first.</p>
         : error ? <p className="add-node-notice error" role="alert">{error} Use Refresh inventory to retry.</p>
@@ -189,9 +189,9 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                 <dl className="add-node-summary"><div><dt>Cluster</dt><dd>{cluster.name}</dd></div><div><dt>Kafka</dt><dd>{cluster.kafkaVersion || 'Not reported'}</dd></div><div><dt>Mode</dt><dd>{cluster.kafkaMode || 'Not reported'}</dd></div><div><dt>Environment</dt><dd>{cluster.environment || 'Not reported'}</dd></div></dl>
                 {!supportedMode && <p className="add-node-notice warning" role="alert">External Add Node currently targets KRaft clusters. The mode must be reported before this preview can continue.</p>}
                 {activeJob && <p className="add-node-notice warning" role="status">A cluster operation is active. <Link to={`/jobs/${encodeURIComponent(activeJob.id)}`}>View job</Link> before preparing another operation.</p>}
-                <ol className="add-node-steps" aria-label="Add Node steps">{steps.map((label, i) => <li key={label} className={step === i + 1 ? 'current' : step > i + 1 ? 'visited' : ''} aria-current={step === i + 1 ? 'step' : undefined}><span>{i + 1}</span>{label}</li>)}</ol>
+                <ol className="add-node-steps" aria-label="Add Node steps">{ADD_NODE_STEPS.map((label, i) => <li key={label} className={step === i + 1 ? 'current' : step > i + 1 ? 'visited' : ''} aria-current={step === i + 1 ? 'step' : undefined}><span>{i + 1}</span>{label}</li>)}</ol>
                 <section className="add-node-panel" aria-labelledby="external-add-node-step-heading">
-                  <h2 id="external-add-node-step-heading" ref={heading} tabIndex={-1}>{['Select a registered host', 'Common readiness checks', 'Choose the Kafka process layout', 'Review selected layout'][step - 1]}</h2>
+                  <h2 id="external-add-node-step-heading" ref={heading} tabIndex={-1}>{ADD_NODE_STEPS[step - 1]}</h2>
                   {step === 1 && <>
                     <p>Cluster identity and Kafka version come from the connected external cluster. Selecting a host does not assign it.</p>
                     <div className="add-node-fields"><label>Cluster<input readOnly value={cluster.name} /></label><label>Kafka version<input readOnly value={cluster.kafkaVersion || 'Not reported'} /></label>
@@ -199,35 +199,38 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                         {inventory.hosts.map(candidate => <option key={candidate.id} value={candidate.id} disabled={Boolean(unavailable(candidate))}>{candidate.hostname || candidate.agentName || candidate.id} — {address(candidate)}{unavailable(candidate) ? ` · ${unavailable(candidate)}` : ''}</option>)}
                       </select><small>Only online, unlinked external agents can be selected. Run the checks after reviewing the candidate profile.</small></label>
                     </div>
-                    {!inventory.hosts.some(candidate => !unavailable(candidate)) && <p className="add-node-notice warning" role="status">No eligible external host is currently enrolled. Enroll a host or restore its external-agent heartbeat, then refresh inventory.</p>}
+                    <AddNodeRolePicker role={role} disabled={!canNavigate} external onChange={value => { invalidate(); setRole(value); }} />
+                    <AddNodeDeploymentSettings value={settings} role={role} disabled={!canNavigate} onChange={value => { invalidate(); setSettings(value); }}>
+                      <label>Candidate IP<input aria-label="Candidate IP" value={hostIp} onChange={event => { invalidate(); setHostIp(event.target.value); }} /></label>
+                      <label>Cached parcel directory<input aria-label="Cached parcel directory" value={parcelDir} onChange={event => { invalidate(); setParcelDir(event.target.value); }} /></label>
+                      <label>Approved artifact ID (optional)<input aria-label="Approved artifact ID" value={artifactId} onChange={event => { invalidate(); setArtifactId(event.target.value); }} /></label>
+                      {role !== 'controller' && <label>Broker listener port<input type="number" aria-label="Broker listener port" value={brokerPort} onChange={event => { invalidate(); setBrokerPort(Number(event.target.value)); }} /></label>}
+                    </AddNodeDeploymentSettings>
+                    {!inventory.hosts.some(candidate => !unavailable(candidate)) && <p className="add-node-notice warning" role="status">No eligible external host is currently enrolled. Enroll a host or restore its heartbeat, then refresh inventory.</p>}
                   </>}
                   {step === 2 && <>
-                    <p>Selected host: {host?.hostname || hostId}. Review the intended profile before running checks. The approved package must already be cached on this host.</p>
-                    <AddNodeDeploymentSettings value={settings} disabled={checking || readiness?.status === 'CHECKING'} onChange={value => { invalidate(); setSettings(value); }} />
-                    <div className="add-node-fields">
-                      <label>Candidate IP<input aria-label="Candidate IP" value={hostIp} disabled={checking} onChange={event => { invalidate(); setHostIp(event.target.value); }} /></label>
-                      <label>Cached parcel directory<input aria-label="Cached parcel directory" value={parcelDir} disabled={checking} onChange={event => { invalidate(); setParcelDir(event.target.value); }} /></label>
-                      <label>Approved artifact ID (optional)<input aria-label="Approved artifact ID" value={artifactId} disabled={checking} onChange={event => { invalidate(); setArtifactId(event.target.value); }} /></label>
-                      <label>Broker listener port<input type="number" aria-label="Broker listener port" value={brokerPort} disabled={checking} onChange={event => { invalidate(); setBrokerPort(Number(event.target.value)); }} /></label>
-                    </div>
-                    <button className="add-node-button" disabled={!canNavigate || checking || (readiness?.status === 'CHECKING' && Date.parse(readiness.expiresAt) > now)} onClick={() => void runChecks()}>{checking || (readiness?.status === 'CHECKING' && Date.parse(readiness.expiresAt) > now) ? <><Loader2 size={16} className="spin" /> Checking readiness…</> : 'Run readiness checks'}</button>
+                    <dl className="add-node-review">
+                      <dt>Target host</dt><dd>{host?.hostname || hostId}<small>{hostIp}</small></dd>
+                      <dt>Process layout</dt><dd>{ADD_NODE_ROLES.find(option => option.id === role)?.label}</dd>
+                      <dt>Kafka version</dt><dd>{cluster.kafkaVersion || 'Not reported'}</dd>
+                      <dt>Kafka cluster ID</dt><dd><code>{cluster.clusterId || 'Not reported'}</code></dd>
+                      <AddNodeConfigurationSummary value={settings} role={role} />
+                    </dl>
+                    <button className="add-node-button" disabled={!canNavigate || checking || submitting || submissionUnknown || controllerAccepted || Boolean(accepted) || (readiness?.status === 'CHECKING' && Date.parse(readiness.expiresAt) > now)} onClick={() => void runChecks()}><ShieldCheck size={16} /> {checking || (readiness?.status === 'CHECKING' && Date.parse(readiness.expiresAt) > now) ? 'Running precheck…' : readiness || readinessError ? 'Run Precheck Again' : 'Run Precheck'}</button>
                     {readinessError && <p role="alert" className="add-node-notice error">{readinessError}</p>}
-                    <p role="status">{readiness ? `Readiness: ${Date.parse(readiness.expiresAt) <= now ? 'EXPIRED' : readiness.status}. Evidence expires ${new Date(readiness.expiresAt).toLocaleTimeString()}.` : 'Readiness not run. Required checks must pass before continuing.'}</p>
-                    {commonFresh && !freshPass && <p role="status">Common checks passed for controller review. The broker profile has blockers and cannot be deployed.</p>}
-                    <div className="add-node-table-wrap"><table className="add-node-table"><thead><tr><th>Required check</th><th>Status</th><th>Observation and next step</th></tr></thead><tbody>{readiness ? readiness.checks.filter(check => check.code !== 'RACK' || check.status !== 'PASS').map(check => <tr key={check.code}><th scope="row">{check.code} · {check.name}</th><td><span className="add-node-badge">{Date.parse(readiness.expiresAt) <= now ? 'EXPIRED' : check.status}</span></td><td><div>{display(check.observed)}</div>{check.status !== 'PASS' && <small>{check.remedy}</small>}</td></tr>) : pendingChecks.map(check => <tr key={check}><th scope="row">{check}</th><td><span className="add-node-badge">Not run</span></td><td>Run readiness checks to collect evidence.</td></tr>)}</tbody></table></div>
-                    <p>No job, host assignment, node ID reservation or deployment authorization is created by these checks.</p>
+                    <p role="status">{readiness ? `Readiness: ${Date.parse(readiness.expiresAt) <= now ? 'EXPIRED' : readiness.status}.` : 'Precheck has not run.'}</p>
+                    {readiness && readiness.status !== 'CHECKING' && <details className="add-node-identity" open={!(role === 'controller' ? commonFresh : freshPass)}>
+                      <summary>Precheck results</summary>
+                      <div className="add-node-table-wrap"><table className="add-node-table"><thead><tr><th>Check</th><th>Status</th><th>Observation and next step</th></tr></thead><tbody>{readiness.checks.filter(check => check.code !== 'RACK' || check.status !== 'PASS').map(check => <tr key={check.code}><th scope="row">{check.name}</th><td><span className="add-node-badge">{Date.parse(readiness.expiresAt) <= now ? 'EXPIRED' : check.status}</span></td><td><div>{display(check.observed)}</div>{check.status !== 'PASS' && <small>{check.remedy}</small>}</td></tr>)}</tbody></table></div>
+                    </details>}
+                    {role !== 'broker' && <ExternalControllerReview key={role} separateProcesses={role === 'separate'} clusterId={clusterId} commonPreviewId={previewId || ''} commonFresh={role === 'controller' ? commonFresh : freshPass} onLockChange={setControllerAccepted} />}
                   </>}
-                  {step === 3 && <fieldset className="add-node-roles"><legend className="add-node-sr-only">Kafka process layout</legend>
-                    <label className={`add-node-role ${role === 'BROKER' ? 'selected' : ''}`}><span><input type="radio" name="external-add-role" checked={role === 'BROKER'} disabled={!freshPass} onChange={() => setRole('BROKER')} /><Server size={18} /><strong>Broker</strong></span><p>Stores partitions and serves producer and consumer traffic.</p><small>Broker-only execution · release gate required</small></label>
-                    <label className={`add-node-role ${role === 'CONTROLLER' ? 'selected' : ''}`}><span><input type="radio" name="external-add-role" checked={role === 'CONTROLLER'} onChange={() => setRole('CONTROLLER')} /><strong>Controller</strong></span><p>Participates in the metadata quorum.</p><small>Dynamic quorum only · separate release gate required</small></label>
-                    <label className={`add-node-role ${role === 'SEPARATE' ? 'selected' : ''}`}><span><input type="radio" name="external-add-role" checked={role === 'SEPARATE'} disabled={!freshPass} onChange={() => setRole('SEPARATE')} /><strong>Broker + Controller</strong></span><p>Two separate processes with distinct identities and storage.</p><small>Dynamic quorum - controller first - separate release gate required</small></label>
-                  </fieldset>}
-                  {step === 4 && (role === 'CONTROLLER' || role === 'SEPARATE') && <ExternalControllerReview key={role} separateProcesses={role === 'SEPARATE'} clusterId={clusterId} commonPreviewId={previewId || ''} commonFresh={commonFresh} onLockChange={setControllerAccepted} />}
-                  {step === 4 && role === 'BROKER' && <><dl className="add-node-review"><dt>Cluster</dt><dd>{cluster.name}</dd><dt>Kafka cluster ID</dt><dd><code>{cluster.clusterId || 'Not reported'}</code></dd><dt>Kafka version</dt><dd>{cluster.kafkaVersion || 'Not reported'}</dd><dt>Target host</dt><dd>{host?.hostname || hostId} · {host ? address(host) : 'Not selected'}</dd><dt>External agent</dt><dd>{host?.version || 'Not reported'}</dd><dt>Process role</dt><dd>broker</dd><dt>Broker node ID</dt><dd>{review ? `${review.proposedPlan.nodeId} · proposed; reserved on submission` : 'Not allocated'}</dd><dt>Readiness</dt><dd>{freshPass ? 'PASS — current read-only evidence' : 'Fresh checks required'}</dd><dt>Service</dt><dd>{review?.serviceName || 'Awaiting review'}</dd><dt>Configuration</dt><dd>{review?.configPath || 'Awaiting review'}</dd><dt>Deployment</dt><dd>{accepted ? accepted.state : review?.executionEnabled ? 'Release gate enabled; final checks run before changes' : 'Disabled — external execution release gate is held'}</dd></dl><p>Reviewing creates no reservation. Deployment reserves this host and broker ID, repeats final checks, then prepares broker.properties, formats empty storage with the existing Kafka ID and starts broker.service. Healthy inventory publication requires verification.</p>{review?.blockers.map(blocker => <p key={blocker} className="add-node-notice warning">{blocker}</p>)}{reviewError && <p role="alert" className="add-node-notice error">{reviewError}</p>}{accepted ? <p role="status">Broker operation {accepted.state}. <Link to={`/jobs/${encodeURIComponent(accepted.jobId)}`}>Track broker execution</Link>. {accepted.state === 'SUCCEEDED' ? <>Broker registration, stable health and inventory publication verified. <Link to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}>View cluster nodes</Link>.</> : <>Startup alone does not confirm a verified addition. {accepted.error && <span>{accepted.error}</span>}</>}</p> : submissionUnknown ? <button className="add-node-button" disabled={submitting} onClick={() => void confirmSubmission()}>Check submission status</button> : <button className="add-node-button primary" disabled={!freshPass || !review?.executionEnabled || Date.parse(review.expiresAt) <= now || submitting || review.contextHash !== readiness?.contextHash} onClick={() => void deployBroker()}>{submitting ? 'Submitting broker operation…' : 'Deploy broker'}</button>}</>}
-                  {!freshPass && step > 2 && role === 'BROKER' && <p className="add-node-notice warning" role="alert">Readiness is no longer current. Return to Common checks and rerun before reviewing this layout.</p>}
+                  {step === 2 && role === 'broker' && <>
+                    {review && <dl className="add-node-review"><dt>Broker node ID</dt><dd>{review.proposedPlan.nodeId} · proposed; reserved on submission</dd><dt>Service</dt><dd>{review.serviceName}</dd><dt>Configuration</dt><dd>{review.configPath}</dd></dl>}
+                    {review?.blockers.map(blocker => <p key={blocker} className="add-node-notice warning">{blocker}</p>)}{reviewError && <p role="alert" className="add-node-notice error">{reviewError}</p>}{accepted ? <p role="status">Broker operation {accepted.state}. <Link to={`/jobs/${encodeURIComponent(accepted.jobId)}`}>Track broker execution</Link>. {accepted.state === 'SUCCEEDED' ? <>Broker registration, stable health and inventory publication verified. <Link to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}>View cluster nodes</Link>.</> : <>Startup alone does not confirm a verified addition. {accepted.error && <span>{accepted.error}</span>}</>}</p> : submissionUnknown ? <button className="add-node-button" disabled={submitting} onClick={() => void confirmSubmission()}>Check submission status</button> : <button className="add-node-button primary" disabled={!freshPass || !review?.executionEnabled || Date.parse(review.expiresAt) <= now || submitting || review.contextHash !== readiness?.contextHash} onClick={() => void deployBroker()}>{submitting ? 'Submitting broker operation…' : 'Deploy broker'}</button>}</>}
                   {!canNavigate && step > 1 && <p className="add-node-notice warning" role="alert">This selection is no longer available. Return to host selection or refresh inventory.</p>}
-                  <footer className="add-node-footer">{step === 1 ? <Link className="add-node-button" to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}><ArrowLeft size={16} /> Cancel</Link> : <button className="add-node-button" disabled={submitting || controllerAccepted || Boolean(accepted)} onClick={() => { setReview(null); setReviewError(''); setStep(value => value - 1); }}><ArrowLeft size={16} /> Back</button>}
-                    {step < 4 && <button className="add-node-button primary" disabled={!canNavigate || (step === 2 && !commonFresh) || (step === 3 && !(role === 'CONTROLLER' ? commonFresh : freshPass))} onClick={() => { if (step === 2 && !freshPass) setRole('CONTROLLER'); setStep(value => value + 1); }}>{['Continue to checks', 'Continue to role', 'Review selected layout'][step - 1]}<ArrowRight size={16} /></button>}
+                  <footer className="add-node-footer">{step === 1 ? <Link className="add-node-button" to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}><ArrowLeft size={16} /> Cancel</Link> : <button className="add-node-button" disabled={submitting || submissionUnknown || controllerAccepted || Boolean(accepted)} onClick={() => { invalidate(); setStep(1); }}><ArrowLeft size={16} /> Back</button>}
+                    {step === 1 && <button className="add-node-button primary" disabled={!canNavigate} onClick={() => setStep(2)}>Preview topology and configuration <ArrowRight size={16} /></button>}
                   </footer>
                 </section>
               </>}

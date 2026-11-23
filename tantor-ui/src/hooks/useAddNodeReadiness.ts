@@ -39,7 +39,7 @@ export function useAddNodeReadiness(clusterId: string, hostId: string, inventory
     request.current?.abort();
     const abort = new AbortController(); request.current = abort;
     const startedContext = context;
-    setResultContext(context); setRunning(true); setError(''); setPreview(null); setNow(Date.now());
+    setResultContext(context); setRunning(true); setError(''); if (!visible) setPreview(null); setNow(Date.now());
     const accept = async (response: Response) => {
       const data = await response.json().catch(() => null);
       if (!response.ok) throw new Error(data?.message || data?.detail || data?.error || `Readiness request failed (${response.status}).`);
@@ -72,7 +72,7 @@ export function useAddNodeReadiness(clusterId: string, hostId: string, inventory
     }
   };
 
-  const fresh = Boolean(visible && !visibleError && now < Date.parse(visible.expiresAt) && !['RUNNING', 'EXPIRED', 'STALE'].includes(visible.status));
+  const fresh = Boolean(visible && !busy && !visibleError && now < Date.parse(visible.expiresAt) && !['RUNNING', 'EXPIRED', 'STALE'].includes(visible.status));
   const phasePassed = (phase: 'COMMON' | 'BROKER') => {
     const checks = visible?.checks.filter(check => check.phase === phase) || [];
     const required = phase === 'COMMON' ? 21 : 11;

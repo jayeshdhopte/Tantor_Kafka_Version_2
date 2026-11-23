@@ -1,3 +1,4 @@
+import { KRAFT_ROLE_OPTIONS, ZOOKEEPER_ROLE_OPTIONS, type RoleChoice } from '../utils/kafkaDeploymentRoles';
 import { RefreshButton } from '../components/RefreshButton';
 import { SchemaRegistryFields, KafkaConnectFields } from '../components/ServiceConfigurationFields';
 import { validateServicePath as validatePath, validateServiceHeap, defaultSchemaRegistryConfig, defaultKafkaConnectConfig, type SchemaRegistryConfig, type KafkaConnectConfig } from '../components/serviceConfiguration';
@@ -97,7 +98,6 @@ type SchemaArtifact = {
 };
 
 type DeploymentMode = 'kraft' | 'zookeeper';
-type RoleChoice = 'broker_controller' | 'broker' | 'controller' | 'separate' | 'broker_zookeeper' | 'zookeeper';
 type FlowStage = 'details' | 'preview';
 type ConfigMode = 'default' | 'custom';
 type ConfigKind = 'server' | 'broker' | 'controller' | 'zookeeper';
@@ -202,47 +202,6 @@ type KraftValidationReport = {
 };
 
 const UI_ONLY_PROPERTY_KEYS = new Set(['node.host', 'advertised.host', 'controller.host', 'zookeeper.host']);
-
-const KRAFT_ROLE_OPTIONS: Array<{ id: RoleChoice; label: string; detail: string }> = [
-  {
-    id: 'broker_controller',
-    label: 'Broker + Controller',
-    detail: 'One combined Kafka process using server.properties.',
-  },
-  {
-    id: 'broker',
-    label: 'Broker',
-    detail: 'Broker process only using broker.properties.',
-  },
-  {
-    id: 'controller',
-    label: 'Controller',
-    detail: 'Controller process only using controller.properties.',
-  },
-  {
-    id: 'separate',
-    label: 'Broker + Controller (separate processes)',
-    detail: 'Two JVMs on the same VM using broker.properties and controller.properties.',
-  },
-];
-
-const ZOOKEEPER_ROLE_OPTIONS: Array<{ id: RoleChoice; label: string; detail: string }> = [
-  {
-    id: 'broker_zookeeper',
-    label: 'Broker + ZooKeeper',
-    detail: 'Two JVM services on one VM using server.properties and zookeeper.properties.',
-  },
-  {
-    id: 'broker',
-    label: 'Broker',
-    detail: 'Broker process only using server.properties.',
-  },
-  {
-    id: 'zookeeper',
-    label: 'ZooKeeper',
-    detail: 'ZooKeeper process only using zookeeper.properties.',
-  },
-];
 
 const KRAFT_COMMON_CONFIG_KINDS: ConfigKind[] = ['server', 'broker', 'controller'];
 const ZOOKEEPER_COMMON_CONFIG_KINDS: ConfigKind[] = ['server', 'zookeeper'];

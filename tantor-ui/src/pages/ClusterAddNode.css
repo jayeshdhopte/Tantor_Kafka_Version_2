@@ -66,6 +66,7 @@
 .add-node-table td { overflow-wrap: anywhere; max-width: 540px; }
 .add-node-table .add-node-remedy { color: #805008; margin: 8px 0; }
 .add-node-roles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 22px 0; padding: 0; border: 0; }
+.add-node-field-heading { padding: 0 0 8px; font-weight: 600; color: var(--add-node-purple); }
 .add-node-role { padding: 18px; border: 2px solid #d0d5dd; border-radius: 12px; background: #fff; }
 .add-node-role.selected { border-color: var(--add-node-purple); background: #f6f0fb; }
 .add-node-role > span { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 14px; color: var(--add-node-purple); }
