@@ -113,6 +113,22 @@ class AddNodeReadinessServiceTest {
     @Test void invalidRackCannotScheduleObservationOrMutation() {
         assertThatThrownBy(()->service.start(id,"candidate","rack1\nnode.id=9")).isInstanceOf(ResponseStatusException.class);verify(tasks,never()).saveAndFlush(any());
     }
+    @Test void omittedRackInheritsSingleRackAndBlocksAmbiguousLayout() {
+        var original=kafka.observe(cluster,Map.of());
+        when(kafka.observe(eq(cluster),anyMap())).thenReturn(
+                new AddNodeKafkaReadiness.Observation(original.checks(),original.nodeIds(),original.brokerEndpoints(),original.controllerEndpoints(),original.quorumMode(),Set.of(""),true),
+                new AddNodeKafkaReadiness.Observation(original.checks(),original.nodeIds(),original.brokerEndpoints(),original.controllerEndpoints(),original.quorumMode(),Set.of("rack1"),true),
+                new AddNodeKafkaReadiness.Observation(original.checks(),original.nodeIds(),original.brokerEndpoints(),original.controllerEndpoints(),original.quorumMode(),Set.of("rack1","rack2"),true));
+        var unracked=service.start(id,"candidate",null);
+        assertThat(unracked.brokerPlan()).containsEntry("brokerRack","");
+        assertThat(unracked.checks()).anyMatch(c->c.code().equals("B_RACK")&&c.status().equals("PASS"));
+        var single=service.start(id,"candidate",null);
+        assertThat(single.brokerPlan()).containsEntry("brokerRack","rack1");
+        assertThat(single.checks()).anyMatch(c->c.code().equals("B_RACK")&&c.status().equals("PASS"));
+        var ambiguous=service.start(id,"candidate",null);
+        assertThat(ambiguous.brokerPlan()).containsEntry("brokerRack","");
+        assertThat(ambiguous.checks()).anyMatch(c->c.code().equals("B_RACK")&&c.status().equals("FAIL"));
+    }
     @Test void occupiedConnectedBrokerStillReceivesReadOnlyPeerProbe() {
         Host peer=new Host();peer.setId("existing");peer.setHostIp("192.0.2.1");peer.setStatus("OCCUPIED");
         var broker=new ClusterServiceAssignment();broker.setHostId(peer.getId());broker.setRole("broker");cluster.getServices().add(broker);

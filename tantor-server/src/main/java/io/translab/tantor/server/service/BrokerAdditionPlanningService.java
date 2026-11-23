@@ -19,7 +19,7 @@ public class BrokerAdditionPlanningService {
 
     public record Review(UUID previewId, String contextHash, java.time.Instant expiresAt,
                          BrokerAdditionPlan proposedPlan, List<String> executionSteps,
-                         boolean executionEnabled, String blocker) {}
+                         boolean executionEnabled, String blocker, int controllerCount) {}
 
     public Review review(UUID clusterId, UUID previewId) {
         var preview=readiness.get(clusterId,previewId);
@@ -35,6 +35,13 @@ public class BrokerAdditionPlanningService {
             // Operation identity is a proposal, never an accepted operation or idempotency receipt.
             UUID proposedId=UUID.nameUUIDFromBytes((clusterId+":"+previewId+":"+preview.contextHash()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
             var plan=BrokerAdditionPlan.freeze(preview,proposedId,allocation.nodeId(),voters);
+            int controllerCount = preview.checks().stream()
+                    .filter(check -> "C02".equals(check.code()) && "PASS".equals(check.status()))
+                    .map(check -> check.observed() instanceof Map<?, ?> observed ? observed.get("voterCount") : null)
+                    .filter(value -> value instanceof Number count && count.intValue() > 0)
+                    .mapToInt(value -> ((Number) value).intValue())
+                    .findFirst()
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Run precheck again to verify the controller count."));
             return new Review(previewId,preview.contextHash(),preview.expiresAt(),plan,List.of(
                     "Repeat final readiness under the cluster/host reservation",
                     "Reserve the host and broker identity atomically",
@@ -43,7 +50,7 @@ public class BrokerAdditionPlanningService {
                     "Start only the candidate broker",
                     "Verify unfenced registration, unchanged controller voters and stable health",
                     "Publish verified membership and release the reservation"),executionEnabled,
-                    executionEnabled?"Final checks will run before any candidate changes.":"Execution is held until the collective release gates pass.");
+                    executionEnabled?"Final checks will run before any candidate changes.":"Execution is held until the collective release gates pass.",controllerCount);
         } catch(ResponseStatusException e) { throw e; }
         catch(Exception e) { throw new ResponseStatusException(HttpStatus.CONFLICT,
                 "The inherited settings cannot form a safe broker plan: "+e.getMessage()); }

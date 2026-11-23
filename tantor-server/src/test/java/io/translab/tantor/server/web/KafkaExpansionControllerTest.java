@@ -16,7 +16,7 @@ class KafkaExpansionControllerTest {
     final KafkaExpansionController controller=new KafkaExpansionController(previews,ledger,jobs,permissions);
     @Test void permissionsProtectEveryExecutionAndRecoveryRoute(){
         UUID cluster=UUID.randomUUID(),id=UUID.randomUUID();
-        assertEquals(403,controller.submit(cluster,new KafkaExpansionController.Submit(id,"a".repeat(64)),null,"key").getStatusCode().value());
+        assertEquals(403,controller.submit(cluster,new KafkaExpansionController.Submit(id,"a".repeat(64),null),null,"key").getStatusCode().value());
         assertEquals(403,controller.preview(cluster,null,null).getStatusCode().value());
         assertEquals(403,controller.review(cluster,id,null).getStatusCode().value());
         assertEquals(403,controller.get(cluster,id,null).getStatusCode().value());
@@ -29,9 +29,28 @@ class KafkaExpansionControllerTest {
         UUID cluster=UUID.randomUUID(),preview=UUID.randomUUID();String context="a".repeat(64),key="same-request-key";
         var accepted=new KafkaExpansionLedger.Accepted(UUID.randomUUID(),UUID.randomUUID(),KafkaExpansionState.RECOVERY_REQUIRED);
         when(ledger.acceptedRequest(cluster,key,BrokerAdditionLedger.hash(preview+":"+context))).thenReturn(Optional.of(accepted));
-        var result=controller.submit(cluster,new KafkaExpansionController.Submit(preview,context),"auth",key);
+        var result=controller.submit(cluster,new KafkaExpansionController.Submit(preview,context,null),"auth",key);
         assertEquals(202,result.getStatusCode().value());assertSame(accepted,result.getBody());verifyNoInteractions(previews,jobs);
         verify(ledger,never()).accept(any(),any(),any());
+    }
+    @Test void expansionRequiresConfirmationForExistingVotersBeforeAcceptingOperation() {
+        UUID cluster = UUID.randomUUID(), preview = UUID.randomUUID();
+        String context = "a".repeat(64), key = "same-request-key";
+        when(permissions.canAccess("auth", RoleAuthenticationUtil.ADD_NODE)).thenReturn(true);
+        var plan = mock(KafkaExpansionPlan.class);
+        when(plan.voters()).thenReturn(List.of(
+                new KafkaExpansionPlan.Voter(101, "first", "192.0.2.1", 9093),
+                new KafkaExpansionPlan.Voter(102, "second", "192.0.2.2", 9093)));
+        var frozen = new KafkaExpansionPlan.Frozen(plan, "", "", List.of());
+        when(previews.requireReady(cluster, preview, context)).thenReturn(frozen);
+        var unconfirmed = new KafkaExpansionController.Submit(preview, context, null);
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> controller.submit(cluster, unconfirmed, "auth", key));
+        verify(ledger, never()).accept(any(), any(), any());
+
+        var confirmed = new KafkaExpansionController.Submit(preview, context, 2);
+        assertEquals(202, controller.submit(cluster, confirmed, "auth", key).getStatusCode().value());
+        verify(ledger).accept(eq(frozen), eq(key), anyString());
     }
     @Test void publicationRecoveryRetriesOriginalJobButSafeCancellationCannotResume(){
         when(permissions.canAccess("auth",RoleAuthenticationUtil.ADD_NODE)).thenReturn(true);

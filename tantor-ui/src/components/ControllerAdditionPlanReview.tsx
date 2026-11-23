@@ -15,7 +15,7 @@ export function ControllerAdditionPlanReview(props: { clusterId: string; hostId:
   const { clusterId, hostId } = props;
   return <ControllerReviewSession key={`${clusterId}:${hostId}`} {...props} />;
 }
-function ControllerReviewSession({ clusterId, hostId, commonPreview, onRefreshCommon, commonRunning, commonError }: { clusterId: string; hostId: string; commonPreview: ReadinessPreview | null } & CommonReadinessRefreshProps) {
+function ControllerReviewSession({ clusterId, hostId, commonPreview, onRefreshCommon, commonRunning, commonError, acknowledgedControllerCount }: { clusterId: string; hostId: string; commonPreview: ReadinessPreview | null } & CommonReadinessRefreshProps) {
   const [review, setReview] = useState<Review | null>(null);
   const [runtimeEvidence, setRuntimeEvidence] = useState<Record<string, string>>({});
   const onRuntimeEvidence = useCallback((serviceId: string, taskId: string | null) => {
@@ -59,7 +59,7 @@ function ControllerReviewSession({ clusterId, hostId, commonPreview, onRefreshCo
       {expired && <p role="alert">This review expired. Refresh it before discussing the maintenance plan.</p>}
       <h4>Existing services in scope</h4>
       <ParticipantInspectionTable clusterId={clusterId} contextHash={review.contextHash} participants={review.participants} onRuntimeEvidence={onRuntimeEvidence} />
-      <QuorumExpansionExecution clusterId={clusterId} hostId={hostId} layout="CONTROLLER" commonPreview={commonPreview} runtimeTaskIds={Object.values(runtimeEvidence)} expectedParticipants={new Set(review.participants.map(p => p.serviceId).filter(Boolean)).size} maintenanceRequired={review.maintenanceRequired} planCurrent={!expired} planContextHash={review.contextHash} onRefreshCommon={onRefreshCommon} commonRunning={commonRunning} commonError={commonError} />
+      <QuorumExpansionExecution clusterId={clusterId} hostId={hostId} layout="CONTROLLER" commonPreview={commonPreview} runtimeTaskIds={Object.values(runtimeEvidence)} expectedParticipants={new Set(review.participants.map(p => p.serviceId).filter(Boolean)).size} maintenanceRequired={review.maintenanceRequired} planCurrent={!expired} planContextHash={review.contextHash} onRefreshCommon={onRefreshCommon} commonRunning={commonRunning} commonError={commonError} acknowledgedControllerCount={acknowledgedControllerCount} />
       <h4>Workflow mapped to your scripts</h4>
       <ol>{review.steps.map(s => <li key={s.code}><strong>{s.name}</strong><p>{s.scope}<br /><small>{s.script}</small></p></li>)}</ol>
       <h4>Requirements before submission</h4><ul>{review.blockers.map(b => <li key={b}>{b}</li>)}</ul>

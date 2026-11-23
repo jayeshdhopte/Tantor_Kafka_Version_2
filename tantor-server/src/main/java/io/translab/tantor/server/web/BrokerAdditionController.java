@@ -14,12 +14,12 @@ public class BrokerAdditionController {
     private final BrokerAdditionLedger ledger;
     private final JobService jobs;
     private final RoleAuthenticationUtil permissions;
-    public record Request(UUID previewId,String contextHash) {}
+    public record Request(UUID previewId,String contextHash,Integer acknowledgedControllerCount) {}
     @PostMapping public ResponseEntity<?> accept(@PathVariable UUID clusterId,@RequestBody Request request,
             @RequestHeader(value="Authorization",required=false)String auth,@RequestHeader(value="Idempotency-Key",required=false)String key) {
         if(!permissions.canAccess(auth,RoleAuthenticationUtil.ADD_NODE))return ResponseEntity.status(403).build();
         if(request.previewId()==null)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"A reviewed preview ID is required.");
-        return ResponseEntity.accepted().body(ledger.accept(clusterId,request.previewId(),request.contextHash(),key));
+        return ResponseEntity.accepted().body(ledger.accept(clusterId,request.previewId(),request.contextHash(),key,request.acknowledgedControllerCount()));
     }
     @GetMapping("/{operationId}") public ResponseEntity<?> get(@PathVariable UUID clusterId,@PathVariable UUID operationId,@RequestHeader(value="Authorization",required=false)String auth) {
         if(!permissions.canAccess(auth,RoleAuthenticationUtil.ADD_NODE))return ResponseEntity.status(403).build();

@@ -34,7 +34,7 @@ public class BrokerAdditionLedger {
     public record Accepted(UUID operationId,UUID jobId,String state) {}
 
     @Transactional
-    public Accepted accept(UUID clusterId,UUID previewId,String contextHash,String requestKey) {
+    public Accepted accept(UUID clusterId,UUID previewId,String contextHash,String requestKey,Integer acknowledgedControllerCount) {
         if(!executionEnabled) throw new ResponseStatusException(HttpStatus.CONFLICT,"Broker execution is held until the collective release gates pass.");
         if(requestKey==null||!requestKey.matches("[A-Za-z0-9_-]{16,128}")||contextHash==null||!contextHash.matches("[a-f0-9]{64}"))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"A valid idempotency key and reviewed context are required.");
@@ -47,6 +47,7 @@ public class BrokerAdditionLedger {
         }
         var review=planning.review(clusterId,previewId);
         if(!contextHash.equals(review.contextHash())) throw new ResponseStatusException(HttpStatus.CONFLICT,"The reviewed context changed. Run checks again.");
+        requireQuorumAcknowledgement(review.controllerCount(), acknowledgedControllerCount);
         var plan=review.proposedPlan().forOperation(UUID.randomUUID());
         jdbc.queryForList("SELECT id FROM kf_hosts WHERE id=? FOR UPDATE",plan.hostId());
         var host=hosts.findById(plan.hostId()).orElseThrow();
@@ -61,6 +62,14 @@ public class BrokerAdditionLedger {
         var op=new BrokerAdditionOperation();op.setId(plan.operationId());op.setClusterId(clusterId);op.setHostId(plan.hostId());op.setJobId(job.getId());op.setRequestKey(requestKey);op.setRequestDigest(requestDigest);op.setNodeId(plan.nodeId());op.setPlan(json(plan));
         operations.saveAndFlush(op);
         return new Accepted(op.getId(),op.getJobId(),op.getState().name());
+    }
+
+    public static void requireQuorumAcknowledgement(int controllerCount, Integer acknowledgedControllerCount) {
+        if ((controllerCount == 1 || controllerCount == 2) && !Objects.equals(controllerCount, acknowledgedControllerCount)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Confirm the reduced availability of the existing " + controllerCount
+                            + "-controller quorum before deploying.");
+        }
     }
 
     public BrokerAdditionOperation forJob(UUID jobId) {return operations.findByJobId(jobId).orElseThrow(()->new IllegalArgumentException("Broker operation not found."));}

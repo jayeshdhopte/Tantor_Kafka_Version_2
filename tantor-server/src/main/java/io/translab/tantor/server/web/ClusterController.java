@@ -187,6 +187,8 @@ public class ClusterController {
             m.put("logDirectory", c.getLogDirectory());
             m.put("config", parseConfigJson(c.getConfigJson()));
             m.put("serviceRoles", c.getServices() == null ? List.of() : c.getServices().stream().map(ClusterServiceAssignment::getRole).distinct().toList());
+            m.put("controllerCount", c.getServices() == null ? 0 : c.getServices().stream()
+                    .filter(service -> isControllerRole(service.getRole())).count());
             m.put("managementLevel", managementLevel(c));
             m.put("serviceInstances", dataServiceInstanceSummaries(c));
             m.put("sourceLabel", sourceLabel(c));

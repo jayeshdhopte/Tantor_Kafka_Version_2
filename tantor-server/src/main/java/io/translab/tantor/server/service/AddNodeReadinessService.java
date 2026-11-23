@@ -47,8 +47,8 @@ public class AddNodeReadinessService {
     public Preview startForOperation(UUID clusterId,String hostId,UUID ownerJob,String requestedRack) {return startForOperation(clusterId,hostId,ownerJob,requestedRack,null);}
     public Preview startForOperation(UUID clusterId,String hostId,UUID ownerJob,String requestedRack,AddNodeDeploymentSettings settings) {
         if(settings!=null)try{settings.validate();}catch(IllegalArgumentException|NullPointerException e){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid candidate deployment settings: "+e.getMessage());}
-        String brokerRack=Objects.toString(requestedRack,"").strip();
-        if(!brokerRack.matches("[A-Za-z0-9_.-]{0,128}"))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Broker rack must use up to 128 letters, numbers, dots, underscores or hyphens.");
+        String explicitRack=Objects.toString(requestedRack,"").strip();
+        if(!explicitRack.matches("[A-Za-z0-9_.-]{0,128}"))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Broker rack must use up to 128 letters, numbers, dots, underscores or hyphens.");
         Cluster cluster = requireCluster(clusterId);
         Host host = requireHost(hostId);
         AddNodeProtectedHostGuard.host(host, inspectionPolicy);
@@ -68,10 +68,16 @@ public class AddNodeReadinessService {
         checks.addAll(observation.checks());
         boolean rackAware=observation.brokerRacks().stream().anyMatch(r->!r.isBlank());
         boolean mixedRack=rackAware&&observation.brokerRacks().contains("");
+        String brokerRack=explicitRack;
+        if(requestedRack==null&&observation.rackObserved()&&observation.brokerRacks().size()==1) {
+            String existingRack=observation.brokerRacks().iterator().next();
+            if(existingRack.matches("[A-Za-z0-9_.-]{0,128}"))brokerRack=existingRack;
+        }
         boolean rackValid=observation.rackObserved()&&!mixedRack&&(!rackAware||!brokerRack.isBlank())&&(rackAware||brokerRack.isBlank());
         checks.add(new Check("B_RACK","Candidate rack configuration","BROKER",!observation.rackObserved()?"UNKNOWN":rackValid?"PASS":"FAIL",
-                rackAware?"Explicit actual rack/zone for this candidate":"No rack unless the existing cluster is rack-aware",Map.of("existingRacks",observation.brokerRacks(),"candidateRack",brokerRack),
-                rackValid?"":"Enter the actual candidate rack when the cluster uses racks; resolve mixed or unavailable existing rack observations, then rerun checks.",started,"KAFKA_API"));
+                requestedRack==null?"Inherit an unambiguous existing rack configuration":rackAware?"Explicit actual rack/zone for this candidate":"No rack unless the existing cluster is rack-aware",
+                Map.of("existingRacks",observation.brokerRacks(),"candidateRack",brokerRack),
+                rackValid?"":requestedRack==null?"The existing rack configuration could not be inherited safely. Ask an administrator to verify the candidate's rack and the cluster's rack settings.":"Enter the actual candidate rack and resolve mixed or unavailable existing rack observations, then rerun checks.",started,"KAFKA_API"));
         var allocation=AddNodeIdentityAllocator.broker(cluster,observation.nodeIds());
         checks.add(backendCheck("B01", "Broker role and proposed identity", allocation.available() && !observation.nodeIds().isEmpty(),
                 "broker; highest existing broker ID + 1; unused across brokers/controllers/observers", allocation.reason()+" Not reserved."));

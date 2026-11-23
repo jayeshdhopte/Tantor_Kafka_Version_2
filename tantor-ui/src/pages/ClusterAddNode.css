@@ -26,13 +26,14 @@
 .add-node-notice > svg { flex: none; margin-top: 2px; }
 .add-node-notice > span { flex: 1; min-width: 180px; }
 .add-node-notice.warning { background: #fff8e9; border-color: #f2dfb5; color: #8a5708; }
+.add-node-confirmation { display: flex; gap: 8px; align-items: baseline; margin-top: 8px; }
 .add-node-notice.error { background: #fff3f2; border-color: #f0ccc8; color: #a32b22; }
 .add-node-loading { display: flex; align-items: center; gap: 10px; padding: 32px 0; color: #667085; }
 .add-node-summary { display: flex; flex-wrap: wrap; gap: 12px 30px; margin: 24px 0; font-size: 13px; }
 .add-node-summary > div { display: flex; gap: 8px; }
 .add-node-summary dt { color: #667085; }
 .add-node-summary dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
-.add-node-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 28px 0 24px; padding: 0; list-style: none; }
+.add-node-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 28px 0 24px; padding: 0; list-style: none; }
 .add-node-steps li { display: flex; gap: 9px; align-items: center; padding-bottom: 13px; border-bottom: 3px solid #e8edf3; font-size: 13px; color: #667085; }
 .add-node-steps li > span { display: grid; place-items: center; flex: 0 0 28px; height: 28px; border: 1px solid #d0d5dd; border-radius: 50%; background: #fff; }
 .add-node-steps li.current { color: var(--add-node-purple); font-weight: 600; border-color: var(--add-node-purple); }

@@ -31,6 +31,7 @@ type Cluster = {
   status: string;
   kafkaVersion?: string;
   kafkaClusterId?: string;
+  controllerCount: number;
   environment?: string;
   bootstrapServers?: string;
   hosts?: { hostId?: string }[];
@@ -38,9 +39,7 @@ type Cluster = {
 };
 
 type Inventory = { cluster: Cluster; hosts: Host[] };
-type Step = 1 | 2 | 3 | 4;
-
-const steps = ['Select host', 'Common checks', 'Choose role', 'Review'];
+const steps = ['Node details', 'Topology & Configuration Preview'];
 const readinessChecks = [
   ['C09–C10', 'Agent and host identity', 'Intended machine, live reachability and supported task capabilities'],
   ['C14–C15', 'Kafka package', 'Matching version, host availability and approved checksum'],
@@ -93,11 +92,12 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   const [hostId, setHostId] = useState('');
-  const [brokerRack, setBrokerRack] = useState('');
   const [deploymentSettings, setDeploymentSettings] = useState<DeploymentSettings | null>(null);
-  const [step, setStep] = useState<Step>(1);
+  const [step, setStep] = useState(1);
+  const [previewRevision, setPreviewRevision] = useState(0);
+  const [acknowledgedControllerCount, setAcknowledgedControllerCount] = useState<number>();
   const [role, setRole] = useState<'broker' | 'controller' | 'separate'>('broker');
-  const readiness = useAddNodeReadiness(clusterId, hostId, revision, brokerRack, deploymentSettings);
+  const readiness = useAddNodeReadiness(clusterId, hostId, previewRevision, deploymentSettings);
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -131,6 +131,8 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
     setHostId('');
     setRole('broker');
     setStep(1);
+    setPreviewRevision(value => value + 1);
+    setAcknowledgedControllerCount(undefined);
     setRevision(value => value + 1);
   };
 
@@ -144,9 +146,16 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
       : '';
   const canPreview = Boolean(canManage && cluster && selectedHost && !unavailableReason(selectedHost, cluster) && !clusterBlocker && !blockingJob);
   const reported = (value: unknown) => (typeof value === 'string' && value.trim()) || (typeof value === 'number' && Number.isFinite(value)) ? String(value) : 'Not reported';
-  const next = () => {
-    if (!canPreview || (step === 2 && !readiness.commonPassed) || (step === 3 && role !== 'controller' && !readiness.brokerPassed)) return;
-    if (step < 4) setStep((step + 1) as Step);
+  const observedControllerCount = readiness.preview?.checks.find(check => check.code === 'C02' && check.status === 'PASS')?.observed;
+  const liveControllerCount = observedControllerCount as { voterCount?: number } | undefined;
+  const controllerCount = liveControllerCount?.voterCount ?? cluster?.controllerCount;
+  const confirmationRequired = controllerCount === 1 || controllerCount === 2;
+  const canPrecheck = canPreview && (!confirmationRequired || acknowledgedControllerCount === controllerCount);
+  const precheckPassed = readiness.commonPassed && (role === 'controller' || readiness.brokerPassed);
+  const runPrecheck = () => { if (canPrecheck) void readiness.run(); };
+  const selectRole = (value: typeof role) => {
+    setRole(value);
+    setAcknowledgedControllerCount(undefined);
   };
   const evidence = (value: unknown) => value === '' || value === null || value === undefined ? 'Not reported' : typeof value === 'string' ? value : JSON.stringify(value) ?? 'Not reported';
   const checkTable = (checks: ReadinessCheck[]) => <div className="add-node-table-wrap"><table className="add-node-table">
@@ -168,7 +177,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
       <div><h1 id="add-node-title">Add Node</h1><p>Add a broker, controller, or separate broker and controller processes to an existing managed Kafka cluster.</p></div>
       {canManage && <button className="add-node-button" onClick={refreshInventory} disabled={!inventory && !error}><RefreshCw size={16} /> Refresh inventory</button>}
     </header>
-    <div className="add-node-notice"><Info size={18} /><span><strong>Add Node readiness.</strong> Checks observe the host and live Kafka cluster. Choose the process layout after common checks pass. Final validation runs before deployment changes the candidate.</span></div>
+    <div className="add-node-notice"><Info size={18} /><span><strong>Add Node readiness.</strong> Enter the host and process settings, review the topology, and run prechecks before deployment.</span></div>
 
     {!canManage ? <div className="add-node-notice error" role="alert"><CircleAlert size={18} /><span>Administrator access is required to prepare a node addition.</span></div>
       : !clusterId ? <div className="add-node-notice error" role="alert">Select a cluster from the cluster inventory first.</div>
@@ -191,28 +200,53 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
               </ol>
 
               <section className="add-node-panel" aria-labelledby="add-node-step-heading">
-                <h2 id="add-node-step-heading" ref={heading} tabIndex={-1}>{['Select a registered host', 'Common readiness checks', 'Choose the Kafka process layout', 'Review selected layout'][step - 1]}</h2>
+                <h2 id="add-node-step-heading" ref={heading} tabIndex={-1}>{steps[step - 1]}</h2>
                 {step === 1 && <>
                   <p>Cluster settings are inherited. Selecting a host does not assign it to this cluster.</p>
                   <div className="add-node-fields">
                     <label>Cluster<input readOnly value={cluster.name} /></label>
                     <label>Kafka version<input readOnly value={reported(cluster.kafkaVersion)} /></label>
-                    <label className="full">Target host<select aria-label="Target host" aria-describedby="add-node-host-help" value={hostId} disabled={Boolean(clusterBlocker || blockingJob)} onChange={event => { setHostId(event.target.value); setBrokerRack(''); setRole('broker'); }}>
+                    <label className="full">Target host<select aria-label="Target host" aria-describedby="add-node-host-help" value={hostId} disabled={Boolean(clusterBlocker || blockingJob)} onChange={event => { setHostId(event.target.value); setRole('broker'); setAcknowledgedControllerCount(undefined); }}>
                       <option value="">Select a registered host</option>
                       {inventory.hosts.map(host => {
                         const reason = unavailableReason(host, cluster);
                         return <option key={host.id} value={host.id} disabled={Boolean(reason)}>{host.hostname || host.id} — {hostAddress(host)}{reason ? ` · ${reason}` : ''}</option>;
                       })}
-                    </select><small id="add-node-host-help">Only available hosts with a deployment agent can be selected. Run live readiness checks after selection.</small></label>
-                    <label className="full">Broker rack<input aria-label="Broker rack" value={brokerRack} maxLength={128} placeholder="For example, rack1 or us-east-1d" disabled={Boolean(clusterBlocker || blockingJob)} onChange={event => setBrokerRack(event.target.value.trim())} /><small>Enter this host's actual rack or availability zone. Required for a rack-aware cluster; leave blank when racks are not configured. Changing it requires fresh checks.</small></label>
+                    </select><small id="add-node-host-help">Only available hosts with a deployment agent can be selected. Review the configuration before running live prechecks.</small></label>
                   </div>
-                  {deploymentSettings && <AddNodeDeploymentSettings value={deploymentSettings} onChange={setDeploymentSettings} disabled={Boolean(clusterBlocker || blockingJob)} />}
+                  <fieldset className="add-node-roles"><legend className="add-node-sr-only">Kafka process layout</legend>
+                    <label className={`add-node-role ${role === 'broker' ? 'selected' : ''}`}><span><input type="radio" name="add-node-role" value="broker" checked={role === 'broker'} onChange={() => selectRole('broker')} /><Server size={18} /><strong>Broker</strong></span><p>Stores partitions and serves producer and consumer traffic.</p><small>Broker-only execution</small></label>
+                    <label className={`add-node-role ${role === 'controller' ? 'selected' : ''}`}><span><input type="radio" name="add-node-role" value="controller" checked={role === 'controller'} onChange={() => selectRole('controller')} /><strong>Controller</strong></span><p>Participates in the metadata quorum.</p><small>Runtime and quorum validation required</small></label>
+                    <label className={`add-node-role ${role === 'separate' ? 'selected' : ''}`}><span><input type="radio" name="add-node-role" value="separate" checked={role === 'separate'} onChange={() => selectRole('separate')} /><strong>Broker + Controller</strong></span><p>Two separate processes with distinct identities and storage.</p><small>Controller-first execution after both process checks pass</small></label>
+                  </fieldset>
+                  {deploymentSettings && <AddNodeDeploymentSettings value={deploymentSettings} onChange={settings => { setDeploymentSettings(settings); setAcknowledgedControllerCount(undefined); }} disabled={Boolean(clusterBlocker || blockingJob)} />}
                   {!inventory.hosts.some(host => !unavailableReason(host, cluster)) && <div className="add-node-notice warning">No eligible hosts are currently reported. Enroll or release a host in <Link to="/hosts">Hosts</Link>, then refresh inventory.</div>}
                   <details className="add-node-identity"><summary>Inherited Kafka identity</summary><code>{reported(cluster.kafkaClusterId)}</code><p>This is the Kafka cluster ID. Node IDs have not been allocated.</p></details>
                 </>}
 
                 {step === 2 && <>
-                  <p>{selectedHost?.hostname || hostId} · Read-only backend and agent observations. Failed, unknown or missing checks block continuation.</p>
+                  <dl className="add-node-review">
+                    <dt>Target host</dt><dd>{selectedHost?.hostname || hostId}<small>{selectedHost ? hostAddress(selectedHost) : ''}</small></dd>
+                    <dt>Process layout</dt><dd>{role === 'controller' ? 'Controller' : role === 'separate' ? 'Broker + Controller · two separate processes' : 'Broker'}</dd>
+                    <dt>Controllers</dt><dd>{reported(controllerCount)} existing · {typeof controllerCount === 'number' ? controllerCount + (role === 'broker' ? 0 : 1) : 'Unknown'} after addition</dd>
+                    <dt>Kafka version</dt><dd>{reported(cluster.kafkaVersion)}</dd>
+                    <dt>Kafka cluster ID</dt><dd><code>{reported(cluster.kafkaClusterId)}</code></dd>
+                    {deploymentSettings && <>
+                      <dt>Kafka installation</dt><dd>{deploymentSettings.installPath}</dd>
+                      <dt>Configuration directory</dt><dd>{deploymentSettings.configDirectory}</dd>
+                      <dt>Runtime</dt><dd>{deploymentSettings.runtimeUser} · {deploymentSettings.javaHome}</dd>
+                      {role !== 'controller' && <><dt>Broker</dt><dd><strong>broker.service · broker.properties</strong><small>Data {deploymentSettings.brokerDataPaths.join(', ')} · logs {deploymentSettings.brokerLogPath} · heap {deploymentSettings.brokerHeapXmx}</small></dd></>}
+                      {role !== 'broker' && <><dt>Controller</dt><dd><strong>controller.service · controller.properties</strong><small>Data {deploymentSettings.controllerDataPaths.join(', ')} · metadata {deploymentSettings.controllerMetadataPath} · logs {deploymentSettings.controllerLogPath} · heap {deploymentSettings.controllerHeapXmx}</small></dd></>}
+                    </>}
+                  </dl>
+                  {confirmationRequired && <div className="add-node-notice warning">
+                    <CircleAlert size={18} /><span>The existing quorum has {controllerCount} {controllerCount === 1 ? 'controller' : 'controllers'} and cannot tolerate the loss of a controller.
+                      <label className="add-node-confirmation"><input type="checkbox" checked={acknowledgedControllerCount === controllerCount}
+                        onChange={event => setAcknowledgedControllerCount(event.target.checked ? controllerCount : undefined)} />
+                        I understand the current controller topology has reduced availability and want to continue.</label>
+                    </span>
+                  </div>}
+                  <button className="add-node-button" disabled={!canPrecheck || readiness.running} onClick={runPrecheck}><ShieldCheck size={16} /> {readiness.preview || readiness.error ? 'Run Precheck Again' : 'Run Precheck'}</button>
                   {readiness.error && <div className="add-node-notice error" role="alert">{readiness.error} Rerun checks after resolving the issue.</div>}
                   {readiness.preview && <p role="status">Preview: {readiness.expired ? 'Expired' : readiness.preview.status}. Valid until {new Date(readiness.preview.expiresAt).toLocaleTimeString()}. Results are invalidated by changes to the host or cluster context.</p>}
                   {readiness.preview && <details className="add-node-identity"><summary>Inherited broker inspection inputs</summary><dl className="add-node-review">
@@ -230,54 +264,19 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                   </>}
                   {readiness.running && <div className="add-node-loading" role="status"><Loader2 size={18} className="spin" /> Waiting for the enrolled agent and live checks…</div>}
                   {(readiness.expired || readiness.preview?.status === 'STALE') && <div className="add-node-notice warning">Readiness evidence is no longer current. Run fresh checks.</div>}
-                  <button className="add-node-button" disabled={!canPreview || readiness.running} onClick={() => void readiness.run()}><ShieldCheck size={16} /> {readiness.preview || readiness.error ? 'Run checks again' : 'Run readiness checks'}</button>
-                </>}
-
-                {step === 3 && <>
-                  <p>Select the process layout for {selectedHost?.hostname || hostId}. Final review checks the selected layout and shows release availability before deployment.</p>
-                  <fieldset className="add-node-roles"><legend className="add-node-sr-only">Kafka process layout</legend>
-                    <label className={`add-node-role ${role === 'broker' ? 'selected' : ''}`}><span><input type="radio" name="add-node-role" value="broker" checked={role === 'broker'} onChange={() => setRole('broker')} /><Server size={18} /><strong>Broker</strong></span><p>Stores partitions and serves producer and consumer traffic.</p><small>Broker-only execution</small></label>
-                    <label className={`add-node-role ${role === 'controller' ? 'selected' : ''}`}><span><input type="radio" name="add-node-role" value="controller" checked={role === 'controller'} onChange={() => setRole('controller')} /><strong>Controller</strong></span><p>Participates in the metadata quorum.</p><small>Runtime and quorum validation required</small></label>
-                    <label className={`add-node-role ${role === 'separate' ? 'selected' : ''}`}><span><input type="radio" name="add-node-role" value="separate" checked={role === 'separate'} onChange={() => setRole('separate')} /><strong>Broker + Controller</strong></span><p>Two separate processes with distinct identities and storage.</p><small>Controller-first execution after both process checks pass</small></label>
-                  </fieldset>
-                  {role !== 'broker' && <p>The final review verifies existing participant runtimes, the live quorum and the selected process layout. Static quorum expansion requires planned broker and controller downtime.</p>}
-                  {role !== 'controller' && <>
-                  {role === 'broker' ? <div className="add-node-notice"><Info size={18} /><span>Adding a broker leaves controller voting membership unchanged. Existing partitions are not automatically moved; reassignment is a separate operation.</span></div>
-                    : <div className="add-node-notice"><Info size={18} /><span>The broker process must pass the checks below before this layout can be reviewed. Final validation also checks the controller and combined resource requirements.</span></div>}
-                  {readiness.preview && checkTable(readiness.preview.checks.filter(check => check.phase === 'BROKER'))}
-                  <p role={readiness.brokerPassed ? undefined : 'status'}>{readiness.brokerPassed ? 'Broker checks passed. Final deployment validation will still be required.' : 'Resolve all failed, missing or expired broker checks, including the candidate rack, before review.'}</p>
-                  {!readiness.brokerPassed && <button className="add-node-button" onClick={() => setStep(1)}>Edit host or broker rack</button>}
-                  <button className="add-node-button" disabled={readiness.running} onClick={() => { setStep(2); void readiness.run(); }}>Run fresh checks</button>
-                  </>}
-                </>}
-
-                {step === 4 && <>
-                  {role === 'separate' ? <SeparateProcessAdditionPlanReview clusterId={clusterId} hostId={hostId} brokerRack={brokerRack} commonPreview={readiness.preview} onRefreshCommon={() => void readiness.run()} commonRunning={readiness.running} commonError={readiness.error} /> : role === 'controller' ? <ControllerAdditionPlanReview clusterId={clusterId} hostId={hostId} commonPreview={readiness.preview} onRefreshCommon={() => void readiness.run()} commonRunning={readiness.running} commonError={readiness.error} /> : <>
-                  <p>Review the selected host, inherited settings and proposed broker plan.</p>
-                  <dl className="add-node-review">
-                    <dt>Cluster</dt><dd>{cluster.name}</dd>
-                    <dt>Target host</dt><dd>{selectedHost?.hostname || hostId}<small>{selectedHost ? hostAddress(selectedHost) : 'No host selected'}</small></dd>
-                    <dt>Process layout</dt><dd>Broker · one process</dd>
-                    <dt>Broker rack</dt><dd>{brokerRack || 'Not configured'}</dd>
-                    <dt>Kafka version</dt><dd>{reported(cluster.kafkaVersion)} · inherited</dd>
-                    <dt>Kafka cluster ID</dt><dd><code>{reported(cluster.kafkaClusterId)}</code></dd>
-                    <dt>Kafka node ID</dt><dd>Not allocated · will be reserved by the backend during deployment</dd>
-                    <dt>Broker port</dt><dd>{reported(cluster.config?.listener_port)} · inherited configuration</dd>
-                    <dt>Preview data paths</dt><dd>{evidence(readiness.preview?.brokerPlan.dataPaths)}</dd>
-                    <dt>Final configuration</dt><dd>The proposed plan remains subject to final validation and atomic reservation before execution.</dd>
-                    <dt>Readiness</dt><dd><span className="add-node-badge">{readiness.commonPassed && readiness.brokerPassed ? 'Preview checks passed' : 'Checks expired or blocked'}</span></dd>
-                  </dl>
-                  {canPreview && readiness.preview && readiness.commonPassed && readiness.brokerPassed && <BrokerAdditionPlanReview key={`${readiness.preview.previewId}:${readiness.preview.contextHash}`} clusterId={clusterId} preview={readiness.preview} />}
-                  <div className="add-node-notice warning"><CircleAlert size={18} /><span>Review does not reserve a host or node ID. An accepted deployment job reserves them and repeats final checks before changing the candidate.</span></div>
-                  </>}
+                  {readiness.preview && role !== 'controller' && checkTable(readiness.preview.checks.filter(check => check.phase === 'BROKER' && (check.code !== 'B_RACK' || check.status !== 'PASS')))}
+                  {precheckPassed && <p role="status">{role === 'broker' ? 'Precheck successful.' : 'Common precheck successful. Complete the selected layout checks below.'}</p>}
+                  {canPrecheck && role === 'separate' && <SeparateProcessAdditionPlanReview clusterId={clusterId} hostId={hostId} brokerRack={String(readiness.preview?.brokerPlan.brokerRack || '')} commonPreview={readiness.preview} onRefreshCommon={runPrecheck} commonRunning={readiness.running} commonError={readiness.error} acknowledgedControllerCount={acknowledgedControllerCount} />}
+                  {canPrecheck && role === 'controller' && <ControllerAdditionPlanReview clusterId={clusterId} hostId={hostId} commonPreview={readiness.preview} onRefreshCommon={runPrecheck} commonRunning={readiness.running} commonError={readiness.error} acknowledgedControllerCount={acknowledgedControllerCount} />}
+                  {canPrecheck && role === 'broker' && precheckPassed && readiness.preview && <BrokerAdditionPlanReview key={readiness.preview.previewId} clusterId={clusterId} preview={readiness.preview} acknowledgedControllerCount={acknowledgedControllerCount} />}
+                  {(role === 'broker' && (!canPrecheck || !precheckPassed)) && <button className="add-node-button primary" disabled>Deploy Node</button>}
                 </>}
 
                 {!canPreview && step > 1 && <div className="add-node-notice warning" role="alert">This selection is no longer available. Return to host selection or refresh inventory.</div>}
                 <footer className="add-node-footer">
                   {step === 1 ? <Link className="add-node-button" to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}><ArrowLeft size={16} /> Cancel</Link>
-                    : <button className="add-node-button" onClick={() => setStep((step - 1) as Step)}><ArrowLeft size={16} /> Back</button>}
-                  {step < 4 ? <button className="add-node-button primary" disabled={!canPreview || (step === 2 && !readiness.commonPassed) || (step === 3 && role !== 'controller' && !readiness.brokerPassed)} onClick={next}>{['Continue to checks', 'Continue to role', 'Review selected layout'][step - 1]}<ArrowRight size={16} /></button>
-                    : null}
+                    : <button className="add-node-button" onClick={() => { setStep(1); setPreviewRevision(value => value + 1); setAcknowledgedControllerCount(undefined); }}><ArrowLeft size={16} /> Back</button>}
+                  {step === 1 && <button className="add-node-button primary" disabled={!canPreview} onClick={() => setStep(2)}>Preview topology and configuration <ArrowRight size={16} /></button>}
                 </footer>
               </section>
             </>}

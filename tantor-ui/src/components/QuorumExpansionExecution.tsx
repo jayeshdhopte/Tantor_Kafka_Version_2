@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { ReadinessPreview } from '../hooks/useAddNodeReadiness';
 
-export type CommonReadinessRefreshProps = { onRefreshCommon?: () => void; commonRunning?: boolean; commonError?: string };
+export type CommonReadinessRefreshProps = { onRefreshCommon?: () => void; commonRunning?: boolean; commonError?: string; acknowledgedControllerCount?: number };
 
 type Props = { clusterId: string; hostId: string; layout: 'CONTROLLER' | 'SEPARATE'; brokerRack?: string;
   commonPreview: ReadinessPreview | null; runtimeTaskIds: string[]; expectedParticipants: number; maintenanceRequired: boolean; planCurrent?: boolean; planContextHash?: string } & CommonReadinessRefreshProps;
@@ -17,7 +17,7 @@ export function QuorumExpansionExecution(props: Props) {
   return <ExecutionSession key={context} {...props} />;
 }
 
-function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPreview, runtimeTaskIds, expectedParticipants, maintenanceRequired, planCurrent = true, onRefreshCommon, commonRunning = false, commonError = '' }: Props) {
+function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPreview, runtimeTaskIds, expectedParticipants, maintenanceRequired, planCurrent = true, onRefreshCommon, commonRunning = false, commonError = '', acknowledgedControllerCount }: Props) {
   const navigate = useNavigate();
   const [acknowledged, setAcknowledged] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
@@ -58,7 +58,8 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
   const commonFresh = Boolean(commonPreview && !commonRunning && !commonError && !['RUNNING', 'STALE', 'EXPIRED'].includes(commonPreview.status) && Date.parse(commonPreview.expiresAt) > now
     && commonPreview.checks.filter(check => check.phase === 'COMMON').length === 21
     && commonPreview.checks.filter(check => check.phase === 'COMMON').every(check => check.status === 'PASS'));
-  const readyToCheck = planCurrent && commonFresh && expectedParticipants > 0 && runtimeTaskIds.length === expectedParticipants && (!maintenanceRequired || acknowledged);
+  const brokerChecksPassed = layout !== 'SEPARATE' || commonPreview?.status === 'PASS';
+  const readyToCheck = planCurrent && commonFresh && brokerChecksPassed && expectedParticipants > 0 && runtimeTaskIds.length === expectedParticipants && (!maintenanceRequired || acknowledged);
   const check = async () => {
     if (!readyToCheck || busy || !commonPreview) return;
     const abort = new AbortController(); request.current = abort; setBusy(true); setError(''); setReview(null);
@@ -79,7 +80,7 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
     try {
       const response = await fetch(base, { method: 'POST', signal: abort.signal,
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey.current },
-        body: JSON.stringify({ previewId: review.previewId, contextHash: review.contextHash }) });
+        body: JSON.stringify({ previewId: review.previewId, contextHash: review.contextHash, acknowledgedControllerCount }) });
       const body = await response.json();
       if (!response.ok) throw new Error(body?.message || 'Expansion could not be submitted.');
       if (!/^[a-f0-9-]{36}$/.test(body?.jobId) || !/^[a-f0-9-]{36}$/.test(body?.operationId)) throw new Error('The deployment response is incomplete. Retry to recover the same operation.');
@@ -94,10 +95,11 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
     <p><small>Refreshing common checks keeps participant observations that are still valid. Expired observations must be inspected again.</small></p>
     {commonError && <p role="alert" className="add-node-remedy">{commonError}</p>}
     {!planCurrent && <p role="status">Refresh the planning review before validating this layout.</p>}
+    {!brokerChecksPassed && <p role="status">Pass the broker prechecks before validating the separate-process layout.</p>}
     {runtimeTaskIds.length !== expectedParticipants && <p role="status">Inspect each existing participant above. Only fresh approved observations count toward validation.</p>}
     {maintenanceRequired && <label><input type="checkbox" checked={acknowledged} disabled={busy || Boolean(review)} onChange={event => setAcknowledged(event.target.checked)} /> I have scheduled downtime for existing brokers and controllers, following the static quorum script.</label>}
-    <button className="add-node-button" disabled={!readyToCheck || busy || polling && fresh} onClick={() => void check()}>{busy || polling && fresh ? 'Checking…' : 'Validate selected layout'}</button>
-    {review && <><p role="status">{fresh ? review.status : 'EXPIRED'} · {review.message}</p>
+    <button className="add-node-button" disabled={!readyToCheck || busy || polling && fresh} onClick={() => void check()}>{busy || polling && fresh ? 'Checking…' : 'Run Layout Precheck'}</button>
+    {review && <><p role="status">{fresh && review.status === 'PASS' ? 'Precheck successful' : fresh ? review.status : 'EXPIRED'} · {review.message}</p>
       <p>Kafka {review.proposedPlan.kafkaVersion} · cluster <code>{review.proposedPlan.kafkaClusterId}</code> · {review.proposedPlan.quorumMode}</p>
       {review.proposedPlan.deploymentSettings && <p>Installation: <code>{review.proposedPlan.deploymentSettings.installPath}</code> · Configuration: <code>{review.proposedPlan.deploymentSettings.configDirectory}</code> · services: {layout === 'SEPARATE' ? 'broker.service, controller.service' : 'controller.service'}</p>}
       <ul>{review.proposedPlan.processes.map(process => <li key={process.role}>{process.role} · node ID {process.nodeId} · heap {process.heapXmx}<br />{process.dataPaths.join(', ')}{process.metadataPath && ` · metadata ${process.metadataPath}`}<br />Logs: {process.logPath}</li>)}</ul>

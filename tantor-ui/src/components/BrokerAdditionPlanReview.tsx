@@ -9,7 +9,7 @@ type Review = {
   executionSteps: string[];
 };
 
-export function BrokerAdditionPlanReview({ clusterId, preview }: { clusterId: string; preview: ReadinessPreview }) {
+export function BrokerAdditionPlanReview({ clusterId, preview, acknowledgedControllerCount }: { clusterId: string; preview: ReadinessPreview; acknowledgedControllerCount?: number }) {
   const navigate = useNavigate();
   const requestKey = useRef<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -52,7 +52,7 @@ export function BrokerAdditionPlanReview({ clusterId, preview }: { clusterId: st
     try {
       const response = await fetch(`/api/v1/ui/clusters/${encodeURIComponent(clusterId)}/add-node/operations`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestKey.current },
-        body: JSON.stringify({ previewId: preview.previewId, contextHash: preview.contextHash }),
+        body: JSON.stringify({ previewId: preview.previewId, contextHash: preview.contextHash, acknowledgedControllerCount }),
       });
       const body = await response.json().catch(() => null);
       if (!response.ok || !body?.jobId) throw new Error(body?.message || body?.error || `Broker submission failed (${response.status}). Retry keeps the same request key.`);
