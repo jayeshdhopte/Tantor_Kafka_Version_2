@@ -142,7 +142,7 @@ public class ExternalAddNodeReadinessService {
       throw new IllegalArgumentException("Readiness request exceeds the bounded profile contract.");
     var cluster = cluster(clusterId);
     var candidate = agent(requested.agentId());
-    if(profile.customMinimumHeap()&&(candidate.getVersion()==null||!candidate.getVersion().contains(".deployment-profile.1-")))
+    if(profile.customMinimumHeap()&&(candidate.getVersion()==null||!candidate.getVersion().contains(".dp.1-")))
       throw conflict("Install the external agent with minimum heap support, or leave minimum heap at its JVM default.");
     // Serializes candidate previews without assigning/reserving the host.
     jdbc.queryForObject(
