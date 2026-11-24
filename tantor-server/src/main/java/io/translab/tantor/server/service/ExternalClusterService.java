@@ -1427,6 +1427,10 @@ public class ExternalClusterService {
         agent.setHostname(nodeName);
         agent.setIpAddresses(blankToDefault(report.getIpAddresses(), writeJson(List.of(extractHostFromBootstrap(report.getBootstrapServers())))));
         agent.setVersion(blankToDefault(report.getAgentVersion(), "tantor-discovery-agent"));
+        if (report.getJavaVersion() != null) {
+            String java = report.getJavaVersion().strip();
+            agent.setJavaVersion(java.length() > 255 ? java.substring(0, 255) : java);
+        }
         agent.setCanDeployServices(report.isCanDeployServices());
         if (report.getDataServicePaths() != null) {
             var paths = report.getDataServicePaths();
@@ -2158,6 +2162,7 @@ public class ExternalClusterService {
     @Data
     public static class ExternalDiscoveryReport {
         private List<io.translab.tantor.server.dto.DiscoveredServicePath> dataServicePaths;
+        private String javaVersion;
         private String hostId;
         private String agentName;
         private String name;

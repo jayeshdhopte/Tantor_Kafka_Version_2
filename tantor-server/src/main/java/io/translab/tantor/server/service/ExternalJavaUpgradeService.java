@@ -15,6 +15,7 @@ public class ExternalJavaUpgradeService {
  private final ExternalKafkaManagement management;
  private final ExternalClusterRepository clusters;
  private final ExternalClusterNodeRepository nodes;
+ private final DiscoveryAgentRepository discoveryAgents;
  private final AddNodeArtifactCatalog catalog;
  private final JdbcTemplate jdbc;
  private final JobService jobs;
@@ -44,7 +45,8 @@ public class ExternalJavaUpgradeService {
    String target="external:"+n.getId();
    try {
     cluster(n.getClusterId()); requireTarget(n.getClusterId(),target,true);
-    result.add(Map.of("id",target,"hostId",target,"hostname",n.getHost(),"ipAddress",n.getHost(),"status","ONLINE","agentStatus","ONLINE","originType","EXTERNAL"));
+    String runtime=discoveryAgents.findById(n.getAgentId()).map(DiscoveryAgent::getJavaVersion).orElse("");
+    result.add(Map.of("id",target,"hostId",target,"hostname",n.getHost(),"ipAddress",n.getHost(),"status","ONLINE","agentStatus","ONLINE","originType","EXTERNAL","javaVersion",runtime));
    } catch(IllegalStateException|IllegalArgumentException ignored) { /* Ineligible agents cannot receive packages. */ }
   }
   return result;

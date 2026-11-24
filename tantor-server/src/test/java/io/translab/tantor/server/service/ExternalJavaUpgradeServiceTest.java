@@ -16,7 +16,7 @@ class ExternalJavaUpgradeServiceTest {
  final AddNodeArtifactCatalog catalog=mock(AddNodeArtifactCatalog.class);
  final JdbcTemplate jdbc=mock(JdbcTemplate.class);
  final JobService jobs=mock(JobService.class);
- final ExternalJavaUpgradeService service=new ExternalJavaUpgradeService(management,clusters,nodes,catalog,jdbc,jobs);
+ final ExternalJavaUpgradeService service=new ExternalJavaUpgradeService(management,clusters,nodes,mock(DiscoveryAgentRepository.class),catalog,jdbc,jobs);
  final UUID clusterId=UUID.randomUUID(),artifact=UUID.randomUUID();
  final String target="external:"+UUID.randomUUID();
  ExternalClusterNode node() {

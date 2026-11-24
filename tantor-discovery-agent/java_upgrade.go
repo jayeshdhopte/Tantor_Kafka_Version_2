@@ -48,7 +48,7 @@ func javaTargetParameters(cfg RuntimeConfig, r DiscoveredCluster, records []Disc
 	if !regexp.MustCompile(`^[a-fA-F0-9]{64}$`).MatchString(t.Parameters["checksum"]) {
 		return nil, fmt.Errorf("approved JDK checksum required")
 	}
-	if !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(t.Parameters["target_version"]) {
+	if !javaupgrade.ValidVersion(t.Parameters["target_version"]) {
 		return nil, fmt.Errorf("exact JDK version required")
 	}
 	return t.Parameters, nil

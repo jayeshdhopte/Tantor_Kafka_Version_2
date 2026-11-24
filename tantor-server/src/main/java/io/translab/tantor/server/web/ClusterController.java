@@ -3003,6 +3003,7 @@ public class ClusterController {
         summary.put("hostId", host.getId());
         summary.put("hostname", host.getHostname());
         summary.put("ipAddress", firstIp(host.getIpAddresses()));
+        summary.put("javaVersion", host.getJavaVersion());
         summary.put("status", hostStatusService.effectiveStatus(host));
         summary.put("agentStatus", hostStatusService.agentConnectivityStatus(host));
         summary.put("role", service.getRole());

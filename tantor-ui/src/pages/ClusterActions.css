@@ -65,3 +65,18 @@
   .cluster-action-inline { grid-template-columns: minmax(0, 1fr); }
   .cluster-action-footer .cluster-action-primary { width: 100%; }
 }
+.cluster-action-java-runtimes {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+}
+.cluster-action-java-runtimes > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+.cluster-action-java-runtimes dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

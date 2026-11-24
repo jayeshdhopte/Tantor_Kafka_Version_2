@@ -17,7 +17,7 @@ const serviceGroups = [
   { label: 'Brokers', roles: ['broker', 'broker_controller', 'broker_zookeeper'] },
   { label: 'Controllers', roles: ['controller', 'broker_controller'] },
 ];
-const inputTime = (offset: number) => new Date(Date.now() + 19800000 + offset).toISOString().slice(0, 16);
+const inputTime = (millis: number) => new Date(millis + 19800000).toISOString().slice(0, 16);
 const levels = ['FATAL', 'ERROR', 'WARN', 'INFO', 'DEBUG', 'TRACE'];
 const ist = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
@@ -59,9 +59,10 @@ export function ClusterLiveLogs() {
   const base = `/api/v1/ui/clusters/${id}/live-logs`;
   const [sources, setSources] = useState<Source[]>([]);
   const [source, setSource] = useState('');
-  const [hours, setHours] = useState('1');
-  const [from, setFrom] = useState(() => inputTime(-3600000));
-  const [to, setTo] = useState(() => inputTime(0));
+  const [minutes, setMinutes] = useState('60');
+  const [rangeEnd, setRangeEnd] = useState(Date.now);
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
   const [group, setGroup] = useState(0);
   const [interval, setIntervalSeconds] = useState(15);
   const consoleRef = useRef<HTMLDivElement>(null);
@@ -72,9 +73,11 @@ export function ClusterLiveLogs() {
   const [result, setResult] = useState<{ key: string; rows: Entry[] }>();
   const [problem, setProblem] = useState<{ key: string; message: string }>();
   const [inventoryError, setInventoryError] = useState('');
-  const custom = hours === 'custom';
+  const custom = minutes === 'custom';
+  const from = custom ? customFrom : inputTime(rangeEnd - Number(minutes) * 60000);
+  const to = custom ? customTo : inputTime(rangeEnd);
   const valid = !custom || (ist.test(from) && ist.test(to) && from <= to);
-  const key = JSON.stringify([base, source, hours, from, to, refresh]);
+  const key = JSON.stringify([base, source, minutes, customFrom, customTo, refresh]);
   const rows = result?.key === key ? result.rows : undefined;
   const error = problem?.key === key ? problem.message : '';
 
@@ -96,9 +99,11 @@ export function ClusterLiveLogs() {
     const abort = new AbortController();
     let timer: number | undefined;
     async function read() {
-      const start = custom ? new Date(from + ':00+05:30') : new Date(Date.now() - Number(hours) * 3600000);
+      const now = Date.now();
+      if (!custom) setRangeEnd(now);
+      const start = custom ? new Date(customFrom + ':00+05:30') : new Date(now - Number(minutes) * 60000);
       const query = new URLSearchParams({ source, from: start.toISOString() });
-      if (custom) query.set('to', new Date(to + ':59.999+05:30').toISOString());
+      query.set('to', custom ? new Date(customTo + ':59.999+05:30').toISOString() : new Date(now).toISOString());
       try {
         const data = await get<{ journal: string }>(base + '?' + query, abort.signal);
         if (abort.signal.aborted) return;
@@ -116,7 +121,7 @@ export function ClusterLiveLogs() {
     };
   // Reuse the displayed snapshot when pausing. A result update must not restart polling.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, custom, following, from, hours, interval, key, source, sources, to, valid]);
+  }, [base, custom, following, customFrom, customTo, minutes, interval, key, source, sources, valid]);
 
   const filtered = useMemo(() => (rows ?? []).filter(row =>
     (!level || row.level === level) && row.message.toLowerCase().includes(search.trim().toLowerCase())),
@@ -125,6 +130,13 @@ export function ClusterLiveLogs() {
   function goToLatest() {
     const panel = consoleRef.current;
     if (panel) panel.scrollTop = panel.scrollHeight;
+  }
+
+  function setCustomRange(start: string, end: string) {
+    setCustomFrom(start);
+    setCustomTo(end);
+    setMinutes('custom');
+    setFollowing(false);
   }
 
   useEffect(() => {
@@ -181,24 +193,19 @@ export function ClusterLiveLogs() {
       <label>Level<select value={level} onChange={event => setLevel(event.target.value)}>
         <option value="">All levels</option>{levels.map(value => <option key={value}>{value}</option>)}
       </select></label>
-      <label>Time range<select value={hours} onChange={event => {
-        setHours(event.target.value);
-        if (event.target.value === 'custom') setFollowing(false);
+      <label>Time range<select value={minutes} onChange={event => {
+        if (event.target.value === 'custom') setCustomRange(from, to);
+        else {
+          setRangeEnd(Date.now());
+          setMinutes(event.target.value);
+        }
       }}>
-        <option value="0.08333333333333333">Last 5 minutes</option><option value="0.25">Last 15 minutes</option>
-        <option value="1">Last hour</option><option value="6">Last 6 hours</option>
-        <option value="12">Last 12 hours</option><option value="24">Last 24 hours</option><option value="custom">Custom range</option>
+        <option value="5">Last 5 minutes</option><option value="15">Last 15 minutes</option>
+        <option value="60">Last hour</option><option value="360">Last 6 hours</option>
+        <option value="720">Last 12 hours</option><option value="1440">Last 24 hours</option><option value="custom">Custom range</option>
       </select></label>
-      <LogDateTimePicker label="From (IST)" value={from} max={to} onApply={value => {
-        setFrom(value);
-        setHours('custom');
-        setFollowing(false);
-      }} />
-      <LogDateTimePicker label="To (IST)" value={to} min={from} onApply={value => {
-        setTo(value);
-        setHours('custom');
-        setFollowing(false);
-      }} />
+      <LogDateTimePicker label="From (IST)" value={from} max={to} onApply={value => setCustomRange(value, to)} />
+      <LogDateTimePicker label="To (IST)" value={to} min={from} onApply={value => setCustomRange(from, value)} />
       <label className="cluster-live-search">Search messages<input placeholder="Search log messages…" type="search" value={search} onChange={event => setSearch(event.target.value)} /></label>
     </div>
     </div>

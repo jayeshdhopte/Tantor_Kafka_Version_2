@@ -9,6 +9,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"io.translab/tantor-agent/pkg/javaupgrade"
 )
 
 type ExternalClusterPayload struct {
@@ -20,6 +22,7 @@ type ExternalClusterPayload struct {
 	Environment         string            `json:"environment"`
 	BootstrapServers    string            `json:"bootstrapServers"`
 	KafkaVersion        string            `json:"kafkaVersion"`
+	JavaVersion         string            `json:"javaVersion,omitempty"`
 	KafkaClusterID      string            `json:"kafkaClusterId"`
 	KafkaMode           string            `json:"kafkaMode"`
 	Security            string            `json:"security"`
@@ -98,6 +101,7 @@ func registerCluster(ctx context.Context, client *APIClient, cfg RuntimeConfig, 
 		Environment:      c.Environment,
 		BootstrapServers: c.BootstrapServers,
 		KafkaVersion:     c.KafkaVersion,
+		JavaVersion:      javaupgrade.InstalledRuntime(ctx, serviceExecutor{}.Run),
 		KafkaClusterID:   c.KafkaClusterID,
 		KafkaMode:        c.KafkaMode,
 		Security:         c.Security,

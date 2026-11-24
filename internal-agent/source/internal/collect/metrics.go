@@ -16,6 +16,7 @@ import (
 
 	"io.translab/tantor-agent/internal/executor"
 	"io.translab/tantor-agent/pkg/api"
+	"io.translab/tantor-agent/pkg/javaupgrade"
 )
 
 // Collector gathers Linux host metrics without third-party dependencies.
@@ -168,20 +169,7 @@ func isVirtualInterfaceName(name string) bool {
 }
 
 func (c *Collector) getJavaVersion() string {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	stdout, stderr, err := c.exec.Run(ctx, "java", "-version")
-	if err != nil {
-		return "Unknown/Not Installed"
-	}
-	output := strings.TrimSpace(stderr)
-	if output == "" {
-		output = strings.TrimSpace(stdout)
-	}
-	if output == "" {
-		return "Unknown"
-	}
-	return strings.TrimSpace(strings.Split(output, "\n")[0])
+	return javaupgrade.InstalledRuntime(context.Background(), c.exec.Run)
 }
 
 func readMemoryMB() (totalMB, usedMB int64) {

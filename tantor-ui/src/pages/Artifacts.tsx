@@ -904,7 +904,9 @@ export function Artifacts() {
                       ref={fileRef}
                       style={{ display: 'none' }}
                       onChange={e => setFile(e.target.files?.[0] ?? null)}
-                      accept={selectedServiceOption.fileAccept}
+                      accept={serviceType === 'JAVA'
+                        ? `${selectedServiceOption.fileAccept},.gz,application/gzip,application/x-gzip`
+                        : selectedServiceOption.fileAccept}
                     />
                   </div>
                   {!fileMatchesServiceType && (

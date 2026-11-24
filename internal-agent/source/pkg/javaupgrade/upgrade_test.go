@@ -13,7 +13,7 @@ func TestVersionAndArtifactGuards(t *testing.T) {
 	for _, pair := range []struct {
 		old, target string
 		allow       bool
-	}{{"17.0.21", "21.0.13", true}, {"21.0.13", "25.0.5", true}, {"17.0.21", "25.0.5", false}, {"21.0.13", "17.0.21", false}, {"21.0.13", "21.0.13", false}} {
+	}{{"17.0.21", "21.0.13", true}, {"21.0.13", "25.0.5", true}, {"17.0.21", "25.0.5", false}, {"21.0.13", "17.0.21", false}, {"21.0.13", "21.0.13", false}, {"17.0.21", "17.0.21.1", true}, {"17.0.21.1", "17.0.21", false}} {
 		if Allowed(pair.old, pair.target) != pair.allow {
 			t.Fatalf("bad policy %v", pair)
 		}
@@ -28,6 +28,21 @@ func TestVersionAndArtifactGuards(t *testing.T) {
 	}
 	if err := RunDiscoveredService(context.Background(), nil, &api.Task{Parameters: map[string]string{"service_name": "different"}}, &strings.Builder{}, "custom.service"); err == nil {
 		t.Fatal("unbound service accepted")
+	}
+}
+
+func TestInstalledRuntime(t *testing.T) {
+	for _, test := range []struct{ name, vendor, want string }{
+		{"OpenJDK Runtime Environment", "Eclipse Adoptium", "17.0.21 · OpenJDK (Eclipse Adoptium)"},
+		{"OpenJDK Runtime Environment", "Oracle Corporation", "17.0.21 · OpenJDK (Oracle Corporation)"},
+		{"Java(TM) SE Runtime Environment", "Oracle Corporation", "17.0.21 · Oracle JDK"},
+	} {
+		run := func(context.Context, string, ...string) (string, string, error) {
+			return "", "    java.runtime.name = " + test.name + "\n    java.vendor = " + test.vendor + "\n    java.version = 17.0.21\n", nil
+		}
+		if got := InstalledRuntime(context.Background(), run); got != test.want {
+			t.Errorf("InstalledRuntime() = %q, want %q", got, test.want)
+		}
 	}
 }
 

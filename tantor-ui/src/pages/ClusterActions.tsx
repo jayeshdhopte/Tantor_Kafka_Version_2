@@ -16,7 +16,21 @@ interface ClusterInfo {
   mode: string;
   managementLevel?: string;
   nodeCount?: number;
-  hosts?: Array<{ hostId: string; hostname: string; ipAddress: string }>;
+  hosts?: JavaHost[];
+}
+
+interface JavaHost {
+  hostId: string;
+  hostname: string;
+  ipAddress: string;
+  javaVersion?: string;
+}
+
+function installedJava(value?: string): string {
+  if (!value || value.startsWith('Unknown')) return 'Unavailable';
+  const legacy = value.match(/^(java|openjdk) version "([^"]+)"/);
+  if (legacy) return `${legacy[2]} · ${legacy[1] === 'openjdk' ? 'OpenJDK' : 'Distribution unavailable'}`;
+  return value;
 }
 
 interface HostParcel {
@@ -41,7 +55,7 @@ export function ClusterActions() {
   const locked = activeJobs.some(job => job.clusterId === id && ['ROLLING_RESTART', 'JAVA_UPGRADE'].includes(job.type));
   const [cluster, setCluster] = useState<ClusterInfo | null>(null);
   const [parcels, setParcels] = useState<HostParcel[]>([]);
-  const [javaClusterHosts, setJavaClusterHosts] = useState<Array<{hostId: string; hostname: string; ipAddress: string}>>([]);
+  const [javaClusterHosts, setJavaClusterHosts] = useState<JavaHost[]>([]);
   const [targetVersion, setTargetVersion] = useState('');
   const [javaArtifactId, setJavaArtifactId] = useState('');
   const [javaHostIds, setJavaHostIds] = useState<string[]>([]);
@@ -66,7 +80,10 @@ export function ClusterActions() {
         if (loaded.mode === 'EXTERNAL') {
           const externalHosts = await fetch(`/api/v1/ui/external-java/hosts?clusterId=${id}`);
           setJavaClusterHosts(externalHosts.ok ? await externalHosts.json() : []);
-        } else setJavaClusterHosts(loaded.hosts || []);
+        } else {
+          const hosts: JavaHost[] = loaded.hosts ?? [];
+          setJavaClusterHosts(Array.from(new Map(hosts.map(host => [host.hostId, host])).values()));
+        }
         setMonitoringHostId(current => current || loaded.hosts?.[0]?.hostId || '');
       }
       if (parcelsRes.ok) setParcels(await parcelsRes.json());
@@ -208,6 +225,19 @@ export function ClusterActions() {
             </div>
             <p className="cluster-action-note"><Info size={16} aria-hidden="true" /><span>Confirm the JDK is compatible with Kafka {cluster.kafkaVersion} and the selected hosts are dedicated Kafka VMs.</span></p>
             <div className="cluster-action-form">
+              <div className="cluster-action-hosts">
+                <h4>Installed Java</h4>
+                {javaClusterHosts.length === 0 ? <p className="cluster-action-hint">No Java runtime reports available.</p> : (
+                  <dl className="cluster-action-java-runtimes">
+                    {javaClusterHosts.map(host => (
+                      <div key={host.hostId}>
+                        <dt>{host.hostname || host.hostId}</dt>
+                        <dd>{installedJava(host.javaVersion)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+              </div>
               <label className="cluster-action-field" htmlFor="java-upgrade-artifact">Distributed JDK
                 <select id="java-upgrade-artifact" value={javaArtifactId} disabled={javaPending}
                   onChange={event => { setJavaArtifactId(event.target.value); setJavaHostIds([]); setJavaError(''); }}>

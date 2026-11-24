@@ -36,6 +36,9 @@ public class DiscoveryAgent {
     @Column(name = "version")
     private String version;
 
+    @Column(name = "java_version")
+    private String javaVersion;
+
     @Column(name = "can_execute_tasks")
     private Boolean canExecuteTasks;
 

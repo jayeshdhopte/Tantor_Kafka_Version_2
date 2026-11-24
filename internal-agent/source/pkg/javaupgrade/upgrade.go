@@ -27,7 +27,12 @@ type Executor interface {
 }
 
 var javaUpgradeLock sync.Mutex
-var javaVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+var javaVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$`)
+
+func ValidVersion(version string) bool {
+	return javaVersionPattern.MatchString(version)
+}
+
 var javaArtifactPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 var javaChecksumPattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
@@ -422,6 +427,12 @@ func Allowed(oldVersion, target string) bool {
 	old, next := strings.Split(oldVersion, "."), strings.Split(target, ".")
 	if old[0] == "17" && next[0] == "25" {
 		return false
+	}
+	for len(old) < len(next) {
+		old = append(old, "0")
+	}
+	for len(next) < len(old) {
+		next = append(next, "0")
 	}
 	for i := range old {
 		x, err1 := strconv.Atoi(old[i])
