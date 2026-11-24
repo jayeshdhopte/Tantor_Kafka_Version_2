@@ -24,7 +24,7 @@ const fs = require('node:fs');
     let failure = false, mutations = 0, inventoryReads = 0, readinessPosts = 0;
     const readiness = { id: 'navigation-fixture', contextHash: 'a'.repeat(64), status: 'PASS', expiresAt: new Date(Date.now() + 120000).toISOString(), checks: [{ code: 'C01', name: 'Fixture readiness', status: 'PASS', observed: 'TEST DATA' }], deploymentEnabled: false };
     const errors = [];
-    await context.route('**/src/main.tsx*', route => route.fulfill({ contentType: 'application/javascript', body: `import '/src/index.css';import React from '${react}';import ReactDOM from '${reactDom}';import{BrowserRouter,Routes,Route}from '${router}';import{AuthContext}from '/src/contexts/authContextDef.ts';import{ExternalClusterAddNode}from '/src/pages/ExternalClusterAddNode.tsx';import{ClusterNodes}from '/src/pages/ClusterNodes.tsx';ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(AuthContext.Provider,{value:{decodedToken:{roles:[sessionStorage.getItem('fixtureRole')||'admin']}}},React.createElement(BrowserRouter,null,React.createElement(Routes,null,React.createElement(Route,{path:'/external-clusters/:id/add-node',element:React.createElement(ExternalClusterAddNode)}),React.createElement(Route,{path:'/clusters/:id/nodes',element:React.createElement(ClusterNodes)})))));` }));
+    await context.route('**/src/main.tsx*', route => route.fulfill({ contentType: 'application/javascript', body: `import '/src/index.css';import React from '${react}';import ReactDOM from '${reactDom}';import{BrowserRouter,Routes,Route}from '${router}';import{AuthContext}from '/src/contexts/authContextDef.ts';import{ExternalClusterAddNode}from '/src/pages/ExternalClusterAddNode.tsx';import{ClusterNodes}from '/src/pages/ClusterNodes.tsx';import{Clusters}from '/src/pages/Clusters.tsx';ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(AuthContext.Provider,{value:{decodedToken:{roles:[sessionStorage.getItem('fixtureRole')||'admin']}}},React.createElement(BrowserRouter,null,React.createElement(Routes,null,React.createElement(Route,{path:'/external-clusters/:id/add-node',element:React.createElement(ExternalClusterAddNode)}),React.createElement(Route,{path:'/clusters/:id/nodes',element:React.createElement(ClusterNodes)}),React.createElement(Route,{path:'/clusters',element:React.createElement(Clusters)})))));` }));
     await context.route('**/api/**', route => {
       const request = route.request(), pathname = new URL(request.url()).pathname;
       if (pathname.endsWith('/add-node/broker-review/navigation-fixture')) return route.fulfill({ json: { previewId: readiness.id, contextHash: readiness.contextHash, expiresAt: readiness.expiresAt, proposedPlan: { nodeId: 2, kafkaClusterId: 'abcdefghijklmnopqrstuv', kafkaVersion: '4.3.0' }, planDigest: 'c'.repeat(64), serviceName: 'broker.service', configPath: '/opt/tantor/kafka/config/broker.properties', executionEnabled: false, blockers: ['External execution release gate is held — TEST DATA'] } });
@@ -33,6 +33,8 @@ const fs = require('node:fs');
       if (request.method() !== 'GET') { mutations++; return route.fulfill({ status: 500, json: { message: 'Mutation forbidden in Phase 1' } }); }
       if (pathname.endsWith('/jobs/active-clusters')) return route.fulfill({ json: [] });
       if (pathname.endsWith('/external-demo/nodes')) return route.fulfill({ json: { cluster: { clusterUuid: 'external-demo', kafkaClusterId: 'abcdefghijklmnopqrstuv', type: 'EXTERNAL', mode: 'KRAFT' }, nodes: [] } });
+      if (pathname === '/api/v1/ui/clusters') return route.fulfill({json:clusters.map(cluster=>({...cluster,mode:'EXTERNAL',status:'CONNECTED',createdAt:new Date().toISOString()}))});
+      if (pathname === '/api/v1/ui/clusters/external-demo') return route.fulfill({json:{mode:'EXTERNAL',status:'CONNECTED'}});
       if (pathname === '/api/v1/ui/external-clusters') { inventoryReads++; return route.fulfill(failure ? { status: 503, json: { message: 'Fixture inventory unavailable' } } : { json: clusters }); }
       if (pathname === '/api/v1/ui/external-clusters/agents') { inventoryReads++; return route.fulfill({ json: hosts }); }
       return route.fulfill({ status: 500, json: { message: 'Unexpected GET ' + pathname } });
@@ -43,6 +45,16 @@ const fs = require('node:fs');
     await page.getByRole('button', { name: 'Add Node', exact: true }).click();
     assert(page.url().endsWith('/external-clusters/external-demo/add-node'));
     await page.getByRole('heading', { name: 'Node Details', exact: true }).waitFor();
+    await page.goto(origin + '/clusters');
+    await page.locator('button[aria-haspopup="menu"]').first().click();
+    await page.getByRole('menuitem', { name: 'Add Node', exact: true }).click();
+    await page.waitForURL('**/external-clusters/external-demo/add-node');
+    await page.getByRole('button', { name: 'Add Host', exact: true }).click();
+    const enrollment = page.getByRole('dialog', { name: 'Add external host' });
+    await enrollment.getByRole('button', { name: /candidate-fixture/ }).click();
+    assert.equal(await page.getByLabel('Target external host').inputValue(), 'candidate');
+    await page.getByLabel('Target external host').selectOption('');
+
     assert.equal(await page.getByRole('button', { name: 'Preview topology and configuration', exact: true }).isEnabled(), false);
     assert.equal(await page.locator('option[value="stale"]').evaluate(option => option.disabled), true);
     assert.equal(await page.locator('option[value="assigned"]').evaluate(option => option.disabled), true);
@@ -81,7 +93,7 @@ const fs = require('node:fs');
     assert.equal(inventoryReads, before); assert.equal(mutations, 0); assert.deepEqual(errors, []);
     await page.close(); const video = page.video(); await context.close();
     if (video) await video.saveAs(path.join(output, 'external-phase1-fixture-demo.webm'));
-    const result = { status: 'PASS', data: 'EXPLICIT_TEST_FIXTURES', liveAcceptance: 'PENDING_NO_EXTERNAL_CLUSTER', mutations, readinessPosts, checks: ['External Nodes entry point', 'Two-screen navigation', 'Live-API-shaped inventory binding', 'Stale/assigned hosts blocked', 'Three supported role choices with Broker selected by default', 'Precheck runs after preview and gates deployment', 'Deployment disabled', 'Refresh invalidation', 'Empty inventory', 'API error/retry', 'Viewer denied'], output };
+    const result = { status: 'PASS', data: 'EXPLICIT_TEST_FIXTURES', liveAcceptance: 'PENDING_NO_EXTERNAL_CLUSTER', mutations, readinessPosts, checks: ['External Nodes and Clusters menu entry points', 'Inline external host selection', 'Two-screen navigation', 'Live-API-shaped inventory binding', 'Stale/assigned hosts blocked', 'Three supported role choices with Broker selected by default', 'Precheck runs after preview and gates deployment', 'Deployment disabled', 'Refresh invalidation', 'Empty inventory', 'API error/retry', 'Viewer denied'], output };
     fs.writeFileSync(path.join(output, 'acceptance-fixture-results.json'), JSON.stringify(result, null, 2));
     console.log(JSON.stringify(result));
   } catch (error) { if (page && !page.isClosed()) console.error(await page.locator('body').innerText()); throw error; }

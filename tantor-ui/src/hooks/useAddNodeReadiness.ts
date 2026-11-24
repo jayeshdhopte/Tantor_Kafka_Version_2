@@ -1,4 +1,4 @@
-import type { DeploymentSettings } from '../components/AddNodeDeploymentSettings';
+import type { DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { useEffect, useRef, useState } from 'react';
 
 export type ReadinessCheck = {

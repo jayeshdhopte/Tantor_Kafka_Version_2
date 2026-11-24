@@ -554,7 +554,7 @@ func candidateUnit(p Plan, c Process) string {
 	if c.Runtime.JmxPort > 0 {
 		jmx = fmt.Sprintf("Environment=KAFKA_OPTS=-javaagent:%s/%s-jmx.jar=%d:%s/%s-jmx.yml\n", configDir, c.Role, c.Runtime.JmxPort, configDir, c.Role)
 	}
-	return fmt.Sprintf("# Tantor quorum expansion %s\n[Unit]\nDescription=Tantor Kafka %s %d\nAfter=network-online.target\n[Service]\nType=simple\nUser=%s\nEnvironment=JAVA_HOME=%s\nEnvironment=KAFKA_HEAP_OPTS=-Xmx%s\nEnvironment=LOG_DIR=%s\nEnvironment=CLASSPATH=\nEnvironment=JAVA_TOOL_OPTIONS=\nEnvironment=JDK_JAVA_OPTIONS=\nEnvironment=KAFKA_OPTS=\nEnvironment=\"KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=%s/%s-log4j2.xml -Dkafka.logs.dir=%s\"\n%sExecStart=%s/bin/kafka-server-start.sh %s\nRestart=no\nLimitNOFILE=%d\n[Install]\nWantedBy=multi-user.target\n", p.OperationID, c.Role, c.NodeID, p.RuntimeUser, p.JavaHome, c.HeapXmx, c.LogPath, configDir, c.Role, c.LogPath, jmx, p.RuntimeHome(), config, c.Runtime.LimitNofile)
+	return fmt.Sprintf("# Tantor quorum expansion %s\n[Unit]\nDescription=Tantor Kafka %s %d\nAfter=network-online.target\n[Service]\nType=simple\nUser=%s\nEnvironment=JAVA_HOME=%s\n%s\nEnvironment=LOG_DIR=%s\nEnvironment=CLASSPATH=\nEnvironment=JAVA_TOOL_OPTIONS=\nEnvironment=JDK_JAVA_OPTIONS=\nEnvironment=KAFKA_OPTS=\nEnvironment=\"KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=%s/%s-log4j2.xml -Dkafka.logs.dir=%s\"\n%sExecStart=%s/bin/kafka-server-start.sh %s\nRestart=no\nLimitNOFILE=%d\n[Install]\nWantedBy=multi-user.target\n", p.OperationID, c.Role, c.NodeID, p.RuntimeUser, p.JavaHome, layout.HeapEnvironment(p.DeploymentSettings, c.Role, c.HeapXmx), c.LogPath, configDir, c.Role, c.LogPath, jmx, p.RuntimeHome(), config, c.Runtime.LimitNofile)
 }
 
 // Killing the full runuser/bash/Java process group prevents a timed-out CLI
@@ -570,7 +570,7 @@ func runKafkaCLI(ctx context.Context, p Plan, c Process, script string, args ...
 		}
 	}
 	configDir := filepath.Dir(p.ConfigPath(c.Role))
-	commandArgs := []string{"-u", p.RuntimeUser, "--", "env", "-i", "PATH=/usr/bin:/bin", "JAVA_HOME=" + p.JavaHome, "KAFKA_HEAP_OPTS=-Xmx" + c.HeapXmx, "LOG_DIR=" + c.LogPath, "KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=" + filepath.Join(configDir, c.Role+"-log4j2.xml") + " -Dkafka.logs.dir=" + c.LogPath, "/bin/bash", filepath.Join(p.RuntimeHome(), "bin", script)}
+	commandArgs := []string{"-u", p.RuntimeUser, "--", "env", "-i", "PATH=/usr/bin:/bin", "JAVA_HOME=" + p.JavaHome, "KAFKA_HEAP_OPTS=" + layout.HeapOptions(p.DeploymentSettings, c.Role, c.HeapXmx), "LOG_DIR=" + c.LogPath, "KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=" + filepath.Join(configDir, c.Role+"-log4j2.xml") + " -Dkafka.logs.dir=" + c.LogPath, "/bin/bash", filepath.Join(p.RuntimeHome(), "bin", script)}
 	commandArgs = append(commandArgs, args...)
 	return runProcessGroup(ctx, "/usr/sbin/runuser", commandArgs...)
 }

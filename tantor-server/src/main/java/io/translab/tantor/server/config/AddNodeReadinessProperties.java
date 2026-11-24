@@ -24,6 +24,8 @@ public class AddNodeReadinessProperties {
     // Explicit candidate profile; never changes the runtime of existing services.
     private String candidateRuntimeUser = "";
     private String candidateJavaHome = "";
+    private String externalCandidateJavaHome = "/usr/lib/jvm/java-21-openjdk";
+    private String externalCandidateRuntimeUser = "kafka";
     private String candidateLogPath = "";
     private List<String> candidateDataPaths = List.of();
     private List<String> supportedKafkaVersions = List.of("4.1.0", "4.1.1", "4.1.2", "4.3.0");

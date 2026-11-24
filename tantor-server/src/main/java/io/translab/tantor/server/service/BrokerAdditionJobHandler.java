@@ -40,7 +40,7 @@ public class BrokerAdditionJobHandler implements JobHandler {
                 preview=readiness.getForOperation(op.getClusterId(),preview.previewId(),job.getId());
                 var cluster=cluster(op);var config=config(cluster);
                 var p=BrokerAdditionPlan.freeze(preview,op.getId(),op.getNodeId(),proposal.quorumVoters());
-                var runtime=runtimeAdapter(cluster);
+                var runtime=runtimeAdapter(cluster,p.deploymentSettings());
                 String properties=kafka.properties(cluster,p);
                 var payload=new BrokerAdditionLedger.Payload(p,properties,BrokerAdditionLedger.hash(ledger.json(p)+"\n"+properties+"\n"+ledger.json(runtime)),kafka.voterBaseline(cluster),runtime);
                 ledger.freeze(op.getId(),payload);
@@ -140,14 +140,18 @@ public class BrokerAdditionJobHandler implements JobHandler {
         String pinned=Objects.toString(config(cluster).get("artifact_id"),"");var approved=artifacts.resolve(payload.plan().kafkaVersion(),pinned);
         if(!approved.checksum().equalsIgnoreCase(payload.plan().artifactChecksum()))throw new IllegalStateException("Approved artifact changed.");
         if(!kafka.properties(cluster,payload.plan()).equals(payload.properties()))throw new IllegalStateException("Inherited broker configuration changed after acceptance.");
-        if(!runtimeAdapter(cluster).equals(payload.runtime()))throw new IllegalStateException("Approved monitoring/runtime configuration changed after acceptance.");
+        if(!runtimeAdapter(cluster,payload.plan().deploymentSettings()).equals(payload.runtime()))throw new IllegalStateException("Approved monitoring/runtime configuration changed after acceptance.");
     }
-    private BrokerAdditionLedger.RuntimeOptions runtimeAdapter(Cluster cluster) {
+    private BrokerAdditionLedger.RuntimeOptions runtimeAdapter(Cluster cluster,AddNodeDeploymentSettings settings) {
         if(Boolean.TRUE.equals(cluster.getNodeExporterEnabled()))throw new IllegalStateException("Node-exporter host installation requires a validated adapter; inherited monitoring cannot be silently dropped.");
-        if(Boolean.FALSE.equals(cluster.getJmxEnabled()))return new BrokerAdditionLedger.RuntimeOptions("","",0,deploymentPolicy.getLimitNofile());
+        if(Boolean.FALSE.equals(cluster.getJmxEnabled())&&(settings==null||settings.brokerJmxPort()==null||settings.brokerJmxPort()==0))return new BrokerAdditionLedger.RuntimeOptions("","",0,deploymentPolicy.getLimitNofile());
         var artifact=artifacts.resolveType("JMX_EXPORTER",null,artifactPolicy.getJmxExporterArtifactId());
         int port=cluster.getJmxExporterPort()==null?7071:cluster.getJmxExporterPort();
         var config=config(cluster);Object override=config.getOrDefault("jmx_port",config.get("broker_jmx_port"));if(override!=null)port=Integer.parseInt(String.valueOf(override));
+        if(settings!=null&&settings.brokerJmxPort()!=null){
+            if(settings.brokerJmxPort()==0&&!Boolean.FALSE.equals(cluster.getJmxEnabled()))throw new IllegalArgumentException("Inherited broker monitoring cannot be disabled.");
+            port=settings.brokerJmxPort();
+        }
         if(port<1||port>65535)throw new IllegalStateException("Explicit valid JMX exporter port is required.");
         return new BrokerAdditionLedger.RuntimeOptions(artifact.id(),artifact.checksum(),port,deploymentPolicy.getLimitNofile());
     }

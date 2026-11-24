@@ -1,11 +1,13 @@
+import { addNodeSettingsRequest, type DeploymentSettings } from '../utils/addNodeDeploymentSettings';
+import { AgentConnectivityModal } from '../components/AgentConnectivityModal';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, CircleAlert, Info, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CircleAlert, Info, Loader2, Plus, RefreshCw, ShieldCheck } from 'lucide-react';
 import { usePermissions } from '../hooks/usePermissions';
 import { useActiveClusterJobs } from '../hooks/useActiveClusterJobs';
 import { useAddNodeReadiness, type ReadinessCheck } from '../hooks/useAddNodeReadiness';
 import './ClusterAddNode.css';
-import { AddNodeConfigurationSummary, AddNodeDeploymentSettings, type DeploymentSettings } from '../components/AddNodeDeploymentSettings';
+import { AddNodeConfigurationSummary, AddNodeDeploymentSettings } from '../components/AddNodeDeploymentSettings';
 import { BrokerAdditionPlanReview } from '../components/BrokerAdditionPlanReview';
 import { ControllerAdditionPlanReview } from '../components/ControllerAdditionPlanReview';
 import { SeparateProcessAdditionPlanReview } from '../components/SeparateProcessAdditionPlanReview';
@@ -83,12 +85,13 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   const [hostId, setHostId] = useState('');
+  const [enrolling, setEnrolling] = useState(false);
   const [deploymentSettings, setDeploymentSettings] = useState<DeploymentSettings | null>(null);
   const [step, setStep] = useState(1);
   const [previewRevision, setPreviewRevision] = useState(0);
   const [acknowledgedControllerCount, setAcknowledgedControllerCount] = useState<number>();
   const [role, setRole] = useState<AddNodeRole>('broker');
-  const readiness = useAddNodeReadiness(clusterId, hostId, previewRevision, deploymentSettings);
+  const readiness = useAddNodeReadiness(clusterId, hostId, previewRevision, deploymentSettings && addNodeSettingsRequest(deploymentSettings, role));
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -125,6 +128,17 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
     setPreviewRevision(value => value + 1);
     setAcknowledgedControllerCount(undefined);
     setRevision(value => value + 1);
+  };
+
+  const closeEnrollment = () => {
+    setEnrolling(false);
+    void fetch('/api/v1/ui/hosts', { cache: 'no-store' })
+      .then(async response => {
+        if (!response.ok) throw new Error('Could not refresh enrolled hosts.');
+        const hosts: Host[] = await response.json();
+        if (Array.isArray(hosts)) setInventory(current => current && { ...current, hosts });
+      })
+      .catch(() => setError('Could not refresh enrolled hosts.'));
   };
 
   const cluster = inventory?.cluster;
@@ -205,6 +219,8 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                       })}
                     </select><small id="add-node-host-help">Only available hosts with a deployment agent can be selected. Review the configuration before running live prechecks.</small></label>
                   </div>
+                  <button type="button" className="add-node-button" onClick={() => setEnrolling(true)}><Plus size={16} /> Add Host</button>
+                  {enrolling && <AgentConnectivityModal onClose={closeEnrollment} />}
                   <AddNodeRolePicker role={role} onChange={selectRole} disabled={!canPreview} />
                   {deploymentSettings && <AddNodeDeploymentSettings value={deploymentSettings} role={role} onChange={settings => { setDeploymentSettings(settings); setAcknowledgedControllerCount(undefined); }} disabled={Boolean(clusterBlocker || blockingJob)} />}
                   {!inventory.hosts.some(host => !unavailableReason(host, cluster)) && <div className="add-node-notice warning">No eligible hosts are currently reported. Enroll or release a host in <Link to="/hosts">Hosts</Link>, then refresh inventory.</div>}

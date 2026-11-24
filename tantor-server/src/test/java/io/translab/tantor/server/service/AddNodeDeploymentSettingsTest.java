@@ -28,4 +28,22 @@ class AddNodeDeploymentSettingsTest {
     @Test void legacyPlanSerializationDoesNotAddANullFieldOrChangePaths()throws Exception{
         var p=new KafkaExpansionPlanTest().plan();String raw=mapper.writeValueAsString(p);assertFalse(raw.contains("deploymentSettings"));assertTrue(p.configPath("broker").startsWith("/etc/tantor-kafka/add-expansion/"));assertTrue(p.unit("broker").startsWith("tantor-kafka-broker-"));
     }
+    @Test void defaultsAndEditableOptionsAreValidatedAndSerialized()throws Exception{
+        ObjectNode raw=mapper.valueToTree(settings());
+        raw.remove(List.of("configDirectory","javaHome","runtimeUser"));
+        raw.put("brokerHeapXms","256M");
+        raw.put("artifactsDirectory","/opt/tantor/parcels");
+        raw.put("brokerPort",19092);
+        raw.put("brokerJmxPort",9404);
+        raw.putObject("brokerProperties").put("num.io.threads","8");
+        var profile=mapper.treeToValue(raw,AddNodeDeploymentSettings.class)
+                .withRuntimeDefaults("/usr/lib/jvm/jdk-17","kafka");
+        assertDoesNotThrow(profile::validate);
+        assertEquals("/opt/tantor/kafka/config",profile.configDirectory());
+        assertEquals("8",profile.applyOverrides("broker",Map.of("num.io.threads","4")).get("num.io.threads"));
+        assertEquals(profile,mapper.readValue(mapper.writeValueAsString(profile),AddNodeDeploymentSettings.class));
+        raw.put("brokerHeapXms","1G");
+        assertThrows(IllegalArgumentException.class,()->mapper.treeToValue(raw,AddNodeDeploymentSettings.class)
+                .withRuntimeDefaults("/usr/lib/jvm/jdk-17","kafka").validate());
+    }
 }

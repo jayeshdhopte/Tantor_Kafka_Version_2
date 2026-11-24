@@ -127,12 +127,23 @@ public class ExternalAddNodeReadinessService {
   }
 
   @Transactional
-  public Preview create(UUID clusterId, Request requested, UUID ownerJob) {
+  public Preview create(UUID clusterId, Request incoming, UUID ownerJob) {
+    if(incoming==null||incoming.deploymentSettings()==null)throw new IllegalArgumentException("Candidate settings are required.");
+    var profile=incoming.deploymentSettings().withRuntimeDefaults(
+        policy.getExternalCandidateJavaHome(),policy.getExternalCandidateRuntimeUser());
+    if(profile.brokerPort()!=null&&profile.brokerPort()!=incoming.brokerPort())
+      throw new IllegalArgumentException("The broker listener differs from the candidate profile.");
+    if(profile.artifactsDirectory()!=null&&!profile.artifactsDirectory().equals(incoming.parcelDir()))
+      throw new IllegalArgumentException("The artifacts directory differs from the candidate profile.");
+    var requested=new Request(incoming.agentId(),incoming.hostIp(),incoming.parcelDir(),incoming.artifactId(),
+        incoming.brokerPort(),incoming.brokerRack(),profile);
     validate(requested);
     if (json(requested).getBytes(StandardCharsets.UTF_8).length > 65536)
       throw new IllegalArgumentException("Readiness request exceeds the bounded profile contract.");
     var cluster = cluster(clusterId);
     var candidate = agent(requested.agentId());
+    if(profile.customMinimumHeap()&&(candidate.getVersion()==null||!candidate.getVersion().contains(".deployment-profile.1-")))
+      throw conflict("Install the external agent with minimum heap support, or leave minimum heap at its JVM default.");
     // Serializes candidate previews without assigning/reserving the host.
     jdbc.queryForObject(
         "select id from kf_discovery_agents where id=? for update",
@@ -325,6 +336,7 @@ public class ExternalAddNodeReadinessService {
       payload.put("brokerPort", String.valueOf(request.brokerPort()));
       var ports = new TreeSet<String>();
       ports.add(String.valueOf(request.brokerPort()));
+      if(p.brokerJmxPort()!=null&&p.brokerJmxPort()>0)ports.add(p.brokerJmxPort().toString());
       nodes.findByClusterId(clusterId).stream()
           .filter(
               n ->

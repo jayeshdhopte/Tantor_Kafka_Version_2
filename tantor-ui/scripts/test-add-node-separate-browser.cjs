@@ -24,7 +24,7 @@ const assert = require('node:assert/strict');
       ...['COMMON', 'BROKER'].flatMap(phase => Array.from({ length: phase === 'COMMON' ? 21 : 11 }, (_, i) => ({ code: `${phase[0]}${String(i + 1).padStart(2, '0')}`, phase, name: `${phase} check ${i + 1}`, status: 'PASS', expected: 'Required evidence', observed: 'Verified', remedy: '', observedAt: new Date().toISOString(), source: 'FIXTURE' }))),
       { code: 'B_RACK', phase: 'BROKER', name: 'Candidate rack configuration', status: rack ? 'PASS' : 'FAIL', expected: 'Explicit actual rack/zone for this candidate', observed: { existingRacks: ['rack1'], candidateRack: rack }, remedy: rack ? '' : "Ask an administrator to verify the candidate's rack.", observedAt: new Date().toISOString(), source: 'FIXTURE' },
     ];
-    const common = () => ({ previewId: '00000000-0000-0000-0000-' + String(30 + previews).padStart(12, '0'), clusterId: 'cluster', hostId: 'candidate', contextHash: (rack ? 'b' : 'a').repeat(64), checkedAt: new Date().toISOString(), expiresAt: commonExpires, status: rack ? 'PASS' : 'BLOCKED', checks: checks(), brokerPlan: { brokerRack: rack }, deploymentEnabled: false });
+    const common = () => ({ previewId: '00000000-0000-0000-0000-' + String(30 + previews).padStart(12, '0'), clusterId: 'cluster', hostId: 'candidate', contextHash: (rack ? 'b' : 'a').repeat(64), checkedAt: new Date().toISOString(), expiresAt: commonExpires, status: rack ? 'PASS' : 'BLOCKED', checks: checks(), brokerPlan: { brokerRack: rack, deploymentSettings: { ...settings, installPath: '/srv/tantor-test', configDirectory: '/srv/tantor-test/config' } }, deploymentEnabled: false });
     await context.route('**/src/main.tsx*', route => route.fulfill({ contentType: 'application/javascript', body: `import React from '${react}';import ReactDOM from '${reactDom}';import{BrowserRouter,Routes,Route}from '${router}';import{AuthContext}from '/src/contexts/authContextDef.ts';import{ClusterAddNode}from '/src/pages/ClusterAddNode.tsx';ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(AuthContext.Provider,{value:{decodedToken:{roles:['admin']}}},React.createElement(BrowserRouter,null,React.createElement(Routes,null,React.createElement(Route,{path:'/clusters/:id/add-node',element:React.createElement(ClusterAddNode)})))));` }));
     await context.route('**/api/**', async route => {
       const request = route.request(), url = new URL(request.url()), path = url.pathname;
@@ -32,7 +32,7 @@ const assert = require('node:assert/strict');
       if (path.endsWith('/add-node/previews/deployment-settings')) return route.fulfill({ json: settings });
       if (path === '/api/v1/ui/hosts') return route.fulfill({ json: [{ id: 'candidate', hostname: 'candidate-fixture', ipAddress: '192.0.2.10', status: 'ONLINE', available: true, deployable: true }] });
       if (path.endsWith('/jobs/active-clusters')) return route.fulfill({ json: [] });
-      if (path.endsWith('/add-node/previews') && request.method() === 'POST') { assert.equal(Object.hasOwn(request.postDataJSON(), 'brokerRack'), false); rack = previews > 0 ? 'rack1' : ''; assert.equal(request.postDataJSON().deploymentSettings.brokerHeapXmx, '512M'); assert.equal(request.postDataJSON().deploymentSettings.configDirectory, '/srv/tantor-test/config'); previews++; commonExpires = new Date(Date.now() + commonTtl).toISOString(); return route.fulfill({ json: common() }); }
+      if (path.endsWith('/add-node/previews') && request.method() === 'POST') { assert.equal(Object.hasOwn(request.postDataJSON(), 'brokerRack'), false); rack = previews > 0 ? 'rack1' : ''; assert.equal(request.postDataJSON().deploymentSettings.brokerHeapXmx, '512M'); assert.equal(request.postDataJSON().deploymentSettings.installPath, '/srv/tantor-test'); assert.equal(request.postDataJSON().deploymentSettings.configDirectory, undefined); assert.equal(request.postDataJSON().deploymentSettings.javaHome, undefined); assert.equal(request.postDataJSON().deploymentSettings.runtimeUser, undefined); assert.equal(request.postDataJSON().deploymentSettings.brokerHeapXms, '256M'); assert.equal(request.postDataJSON().deploymentSettings.controllerPort, 19093); assert.equal(request.postDataJSON().deploymentSettings.brokerProperties['num.io.threads'], '8'); previews++; commonExpires = new Date(Date.now() + commonTtl).toISOString(); return route.fulfill({ json: common() }); }
       if (/\/add-node\/previews\/[^/]+$/.test(path)) return route.fulfill({ json: common() });
       if (path.endsWith('/add-node/separate-plan')) return route.fulfill({ json: { schemaVersion: 'add-separate-review/v1', clusterId: 'cluster', hostId: 'candidate', kafkaClusterId: 'abcdefghijklmnopqrstuv', kafkaVersion: '4.3.0', quorumMode: 'STATIC', brokerRack: url.searchParams.get('brokerRack') || '', expiresAt: expires(), executionEnabled: false, status: 'PLANNING_ONLY', maintenanceRequired: true, contextHash: 'c'.repeat(64), processes: ['controller', 'broker'].map((role, i) => ({ role, nodeId: i ? 2 : 102, processRoles: role, configurationFile: `${role}.properties`, serviceName: `${role}.service`, listenerPort: i ? 9092 : 9093, requiredDirectories: [`${role}/data`], evidenceStatus: 'NOT_INSPECTED' })), steps: [], checks: [], recoveryRules: [], blockers: [], participants: participantIds.map((serviceId, i) => ({ serviceId, hostId: 'existing', role: i ? 'controller' : 'broker', nodeId: i ? 101 : 1, serviceName: i ? 'controller' : 'broker', configurationPath: `/opt/kafka/${i ? 'controller' : 'broker'}.properties`, evidenceStatus: 'REQUIRED', inspectionAllowed: true, runtimeInspectionAllowed: true })) } });
       if (path.endsWith('/runtime-inspections') && request.method() === 'POST') {
@@ -59,9 +59,22 @@ const assert = require('node:assert/strict');
     await page.goto(origin + '/clusters/cluster/add-node');
     await page.getByLabel('Target host', { exact: true }).selectOption('candidate');
     await page.getByRole('radio', { name: /^Broker \+ Controller/ }).check();
-    await page.getByText('Deployment settings', { exact: true }).click();
-    await page.getByLabel('Broker maximum heap', { exact: true }).fill('512M');
-    await page.getByLabel('Configuration directory', { exact: true }).fill('/srv/tantor-test/config');
+    await page.getByRole('button', { name: 'Add Host', exact: true }).click();
+    await page.getByRole('heading', { name: 'Agent Connectivity', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).last().click();
+    await page.getByLabel('Target host', { exact: true }).selectOption('candidate');
+    await page.getByRole('radio', { name: /separate processes/ }).check();
+    await page.getByRole('button', { name: 'Config', exact: true }).click();
+    const config = page.getByRole('dialog', { name: 'Kafka configuration' });
+    await config.getByLabel('Install Directory', { exact: true }).fill('/srv/tantor-test');
+    await config.getByLabel('Broker Min Heap', { exact: true }).fill('256M');
+    await config.getByLabel('Broker Max Heap', { exact: true }).fill('512M');
+    await config.getByLabel('Controller Port', { exact: true }).fill('19093');
+    await config.getByLabel('num.io.threads', { exact: true }).first().fill('8');
+    await config.getByRole('button', { name: 'Save', exact: true }).click();
+    assert.equal(await page.getByLabel('JAVA_HOME', { exact: true }).count(), 0);
+    assert.equal(await page.getByLabel('Runtime user', { exact: true }).count(), 0);
+    assert.equal(await page.getByLabel('Configuration directory', { exact: true }).count(), 0);
     assert.equal(await page.getByLabel('Broker rack', { exact: true }).count(), 0);
     await page.getByRole('button', { name: 'Preview topology and configuration', exact: true }).click();
     await page.getByRole('button', { name: 'Run Precheck', exact: true }).click();

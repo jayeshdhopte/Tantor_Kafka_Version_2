@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -21,6 +22,42 @@ type Settings struct {
 	ControllerMetadataPath string   `json:"controllerMetadataPath"`
 	ControllerLogPath      string   `json:"controllerLogPath"`
 	ControllerHeapXmx      string   `json:"controllerHeapXmx"`
+	BrokerHeapXms          string   `json:"brokerHeapXms,omitempty"`
+	ControllerHeapXms      string   `json:"controllerHeapXms,omitempty"`
+}
+
+func HeapOptions(settings *Settings, role, maximum string) string {
+	options := "-Xmx" + maximum
+	if settings == nil {
+		return options
+	}
+	minimum := settings.BrokerHeapXms
+	if role == "controller" {
+		minimum = settings.ControllerHeapXms
+	}
+	if minimum != "" {
+		options = "-Xms" + minimum + " " + options
+	}
+	return options
+}
+
+func HeapEnvironment(settings *Settings, role, maximum string) string {
+	value := "KAFKA_HEAP_OPTS=" + HeapOptions(settings, role, maximum)
+	if strings.Contains(value, " ") {
+		return "Environment=" + strconv.Quote(value)
+	}
+	return "Environment=" + value
+}
+
+func heapMiB(heap string) (uint64, bool) {
+	if !regexp.MustCompile(`^[1-9][0-9]*[mMgG]$`).MatchString(heap) {
+		return 0, false
+	}
+	count, err := strconv.ParseUint(heap[:len(heap)-1], 10, 53)
+	if strings.EqualFold(heap[len(heap)-1:], "g") {
+		count *= 1024
+	}
+	return count, err == nil
 }
 
 func Approved(p string) bool {
@@ -41,9 +78,16 @@ func (s Settings) Validate() error {
 	if !regexp.MustCompile(`^[a-z_][a-z0-9_-]*[$]?$`).MatchString(s.RuntimeUser) {
 		return fmt.Errorf("invalid candidate runtime user")
 	}
-	for _, h := range []string{s.BrokerHeapXmx, s.ControllerHeapXmx} {
-		if !regexp.MustCompile(`^[1-9][0-9]*[mMgG]$`).MatchString(h) {
+	for _, heaps := range [][2]string{{s.BrokerHeapXms, s.BrokerHeapXmx}, {s.ControllerHeapXms, s.ControllerHeapXmx}} {
+		maximum, valid := heapMiB(heaps[1])
+		if !valid {
 			return fmt.Errorf("invalid candidate heap")
+		}
+		if heaps[0] != "" {
+			minimum, valid := heapMiB(heaps[0])
+			if !valid || minimum > maximum {
+				return fmt.Errorf("candidate minimum heap must not exceed maximum heap")
+			}
 		}
 	}
 	storage := []string{}

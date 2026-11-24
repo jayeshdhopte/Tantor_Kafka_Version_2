@@ -88,6 +88,13 @@ public record KafkaExpansionPlan(
             heapBytes(p.heapXmx());var own=new HashSet<String>();for(String value:p.dataPaths())if(!path(value)||!own.add(value))throw invalid("Duplicate candidate storage.");if(p.metadataPath()!=null&&!p.metadataPath().isEmpty()){if(!path(p.metadataPath()))throw invalid("Invalid metadata path.");own.add(p.metadataPath());}mutablePaths.addAll(own);logs.add(p.logPath());
             if(p.brokerRack()==null||!p.brokerRack().matches("[A-Za-z0-9_.-]{0,128}")||role.equals("controller")&&!p.brokerRack().isEmpty())throw invalid("Invalid candidate rack.");
             var runtime=p.runtime();if(runtime.jmxPort()!=0&&(!port(runtime.jmxPort())||!ports.add(runtime.jmxPort())||runtime.jmxArtifactId()==null||!hash(runtime.jmxChecksum()))||runtime.jmxPort()==0&&(runtime.jmxArtifactId()!=null||runtime.jmxChecksum()!=null&&!runtime.jmxChecksum().isEmpty()))throw invalid("Candidate JMX ports/artifacts are ambiguous.");
+            if(deploymentSettings!=null){
+                boolean controller=role.equals("controller");
+                Integer listener=controller?deploymentSettings.controllerPort():deploymentSettings.brokerPort();
+                Integer monitoring=controller?deploymentSettings.controllerJmxPort():deploymentSettings.brokerJmxPort();
+                if(listener!=null&&listener!=p.port()||monitoring!=null&&monitoring!=runtime.jmxPort())
+                    throw invalid("Candidate ports differ from frozen deployment settings.");
+            }
             for(var property:p.inherited().entrySet())if(!safeInherited(property.getKey(),property.getValue()))throw invalid("Unsupported inherited property adapter.");
         }
         for(int i=0;i<mutablePaths.size();i++){String a=mutablePaths.get(i);for(int j=i+1;j<mutablePaths.size();j++)if(overlap(a,mutablePaths.get(j)))throw invalid("Candidate storage overlaps.");for(String b:logs)if(overlap(a,b))throw invalid("Candidate storage overlaps logs.");if(overlap(a,parcelDir)||overlap(a,javaHome))throw invalid("Candidate storage overlaps immutable runtime.");}

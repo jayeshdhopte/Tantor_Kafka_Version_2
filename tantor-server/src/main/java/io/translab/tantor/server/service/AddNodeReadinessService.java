@@ -46,10 +46,14 @@ public class AddNodeReadinessService {
     public Preview start(UUID clusterId,String hostId,String rack,AddNodeDeploymentSettings settings){return startForOperation(clusterId,hostId,null,rack,settings==null?deploymentSettings(clusterId):settings);}
     public Preview startForOperation(UUID clusterId,String hostId,UUID ownerJob,String requestedRack) {return startForOperation(clusterId,hostId,ownerJob,requestedRack,null);}
     public Preview startForOperation(UUID clusterId,String hostId,UUID ownerJob,String requestedRack,AddNodeDeploymentSettings settings) {
+        var cluster = requireCluster(clusterId);
+        var config = config(cluster);
+        if(settings!=null)settings=settings.withRuntimeDefaults(
+                first(policy.getCandidateJavaHome(),text(config,"java_home","javaHome"),deployment.getJavaHome()),
+                first(policy.getCandidateRuntimeUser(),text(config,"runtime_user","runtimeUser"),deployment.getRuntimeUser()));
         if(settings!=null)try{settings.validate();}catch(IllegalArgumentException|NullPointerException e){throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid candidate deployment settings: "+e.getMessage());}
         String explicitRack=Objects.toString(requestedRack,"").strip();
         if(!explicitRack.matches("[A-Za-z0-9_.-]{0,128}"))throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Broker rack must use up to 128 letters, numbers, dots, underscores or hyphens.");
-        Cluster cluster = requireCluster(clusterId);
         Host host = requireHost(hostId);
         AddNodeProtectedHostGuard.host(host, inspectionPolicy);
         AddNodeProtectedHostGuard.cluster(cluster, hosts, inspectionPolicy, mapper);
@@ -57,8 +61,9 @@ public class AddNodeReadinessService {
         if (!hostStatus.isInfrastructureHost(host) || !hostStatus.isOnline(host))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "An online enrolled deployment agent is required.");
         if(settings!=null&&!KafkaExpansionRuntimeInspection.supported(host.getAgentVersion(),9))throw new ResponseStatusException(HttpStatus.CONFLICT,"Custom deployment layouts require internal agent addnode.9 or newer.");
+        if(settings!=null&&settings.customMinimumHeap()&&!KafkaExpansionRuntimeInspection.supported(host.getAgentVersion(),12))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Install an internal agent with minimum heap support, or leave minimum heap at its JVM default.");
         Instant started = Instant.now();
-        Map<String, Object> config = config(cluster);
         var checks = new ArrayList<Check>();
         checks.add(backendCheck("C04", "Cluster operation availability", mutable(clusterId,ownerJob), "No conflicting cluster job", "Cluster operation guard"));
         boolean unassigned = unassigned(host);
@@ -90,7 +95,9 @@ public class AddNodeReadinessService {
         request.put("hostIdentityUnique", uniqueHost(host));
         request.put("kafkaVersion", Objects.toString(cluster.getKafkaVersion(), ""));
         request.put("kafkaClusterId", Objects.toString(cluster.getKafkaClusterId(), ""));
-        request.put("brokerPort", text(config, "broker_port", "listener_port"));
+        var brokerPort = settings!=null&&settings.brokerPort()!=null
+                ? settings.brokerPort().toString() : text(config,"broker_port","listener_port");
+        request.put("brokerPort",brokerPort);
         request.put("runtimeUser", first(policy.getCandidateRuntimeUser(),text(config, "runtime_user", "runtimeUser"), deployment.getRuntimeUser()));
         request.put("javaHome", first(policy.getCandidateJavaHome(),text(config, "java_home", "javaHome"), deployment.getJavaHome()));
         request.put("dataPaths", policy.getCandidateDataPaths().isEmpty()?split(first(text(config, "data_paths", "kafka_log_dirs", "log_dirs", "kafka_data_dir"), cluster.getDataDirectory())):List.copyOf(policy.getCandidateDataPaths()));
@@ -102,7 +109,7 @@ public class AddNodeReadinessService {
         request.put("securityMode", first(text(config, "security_mode", "listener_security_protocol"), deployment.getSecurityMode()));
         request.put("quorumMode", observation.quorumMode());
         request.put("heapXmx", brokerHeap(cluster,config));
-        request.put("ports", plannedPorts(cluster, config));
+        request.put("ports", plannedPorts(cluster, config, settings, brokerPort));
         request.put("limitNofile", deployment.getLimitNofile());
         request.put("minAvailableMemoryMb", policy.getMinAvailableMemoryMb());
         request.put("minDiskGb", policy.getMinDiskGb());
@@ -121,7 +128,7 @@ public class AddNodeReadinessService {
             request.put("artifactId", artifactId);
             request.put("artifactChecksum", artifactHash);
             var parcel = parcels.findFirstByHostIdAndArtifactIdOrderByCreatedAtDescIdDesc(hostId, UUID.fromString(artifactId));
-            request.put("parcelDir", parcel.map(HostParcel::getParcelDir).orElse(""));
+            request.put("parcelDir", settings!=null&&settings.artifactsDirectory()!=null?settings.artifactsDirectory():parcel.map(HostParcel::getParcelDir).orElse(""));
         } catch (Exception e) {
             request.put("artifactId", ""); request.put("artifactChecksum", ""); request.put("parcelDir", "");
             checks.add(new Check("ARTIFACT_CATALOG", "Approved artifact catalog", "COMMON", "UNKNOWN", "One approved matching artifact and SHA-256", "Unavailable or ambiguous",
@@ -167,7 +174,7 @@ public class AddNodeReadinessService {
             Task peerTask = new Task(); peerTask.setHostId(probe.get("hostId")); peerTask.setClusterId(clusterId);
             peerTask.setCommand("PROBE_ADD_NODE"); peerTask.setStatus("PENDING");
             peerTask.setParameters(json(Map.of("readiness_request", json(Map.of("hostId", probe.get("hostId"), "targetIp", Objects.toString(host.getHostIp(), ""),
-                    "targetPort", text(config, "broker_port", "listener_port"), "token", probe.get("token"), "expiresAt", request.get("expiresAt"))))));
+                    "targetPort", brokerPort, "token", probe.get("token"), "expiresAt", request.get("expiresAt"))))));
             tasks.save(peerTask);
         }
         audit.record("PREREQUISITE", "ADD_NODE_READINESS_REQUESTED", "HOST", hostId, clusterId, "REQUESTED", null, null, null,
@@ -310,9 +317,10 @@ public class AddNodeReadinessService {
         return host.getHostIp() != null && !host.getHostIp().isBlank() && hosts.findAll().stream()
                 .noneMatch(other -> !host.getId().equals(other.getId()) && host.getHostIp().equals(other.getHostIp()) && !Boolean.TRUE.equals(other.getRemoved()));
     }
-    private List<String> plannedPorts(Cluster cluster, Map<String, Object> config) {
-        var ports = new ArrayList<String>(); ports.add(text(config, "broker_port", "listener_port"));
-        if (!Boolean.FALSE.equals(cluster.getJmxEnabled())) ports.add(text(config, "jmx_port", "broker_jmx_port").isBlank() ? Objects.toString(cluster.getJmxExporterPort(), "") : text(config, "jmx_port", "broker_jmx_port"));
+    private List<String> plannedPorts(Cluster cluster, Map<String, Object> config,AddNodeDeploymentSettings settings,String brokerPort) {
+        var ports = new ArrayList<String>(); ports.add(brokerPort);
+        if (settings!=null&&settings.brokerJmxPort()!=null) { if(settings.brokerJmxPort()>0)ports.add(settings.brokerJmxPort().toString()); }
+        else if (!Boolean.FALSE.equals(cluster.getJmxEnabled())) ports.add(text(config, "jmx_port", "broker_jmx_port").isBlank() ? Objects.toString(cluster.getJmxExporterPort(), "") : text(config, "jmx_port", "broker_jmx_port"));
         if (Boolean.TRUE.equals(cluster.getNodeExporterEnabled())) ports.add(Objects.toString(cluster.getNodeExporterPort(), ""));
         return ports;
     }

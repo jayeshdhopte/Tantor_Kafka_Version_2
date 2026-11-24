@@ -171,6 +171,10 @@ public class ExternalBrokerAdditionPlanning {
     if (ports.size() != 1)
       throw conflict("Resolve existing broker monitoring inheritance before adding a broker.");
     int port = ports.iterator().next();
+    if (settings.brokerJmxPort()!=null) {
+      if (port>0&&settings.brokerJmxPort()==0) throw conflict("Inherited broker monitoring cannot be disabled.");
+      port=settings.brokerJmxPort();
+    }
     if (port < 0 || port > 65535 || port == plan.brokerPort())
       throw conflict("JMX exporter port must be valid and distinct from the broker listener.");
     String jmxId = "", jmxHash = "";

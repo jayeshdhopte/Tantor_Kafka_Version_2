@@ -1,3 +1,4 @@
+import type { DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { newRequestKey } from '../utils/addNodeRequestKey';
@@ -10,13 +11,10 @@ async function request<T>(url: string, signal: AbortSignal, body?: unknown): Pro
   if (!response.ok) throw new ControllerRequestError(value?.message || value?.error || 'Controller request unavailable. Preserve the current operation.', response.status);
   return value as T;
 }
-export function ExternalControllerReview({ clusterId, commonPreviewId, commonFresh, onLockChange, separateProcesses = false }: { separateProcesses?: boolean; clusterId: string; commonPreviewId: string; commonFresh: boolean; onLockChange: (locked: boolean) => void }) {
+export function ExternalControllerReview({ clusterId, commonPreviewId, commonFresh, onLockChange, settings, separateProcesses = false }: { separateProcesses?: boolean; settings: DeploymentSettings; clusterId: string; commonPreviewId: string; commonFresh: boolean; onLockChange: (locked: boolean) => void }) {
   const base = `/api/v1/ui/external-clusters/${encodeURIComponent(clusterId)}/add-node`;
   const [preview, setPreview] = useState<Preview | null>(null);
   const [operation, setOperation] = useState<Operation | null>(null);
-  const [port, setPort] = useState(9093);
-  const [controllerJmx, setControllerJmx] = useState('');
-  const [brokerJmx, setBrokerJmx] = useState('');
   const [parcels, setParcels] = useState('{}');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -48,7 +46,7 @@ export function ExternalControllerReview({ clusterId, commonPreviewId, commonFre
     try {
       const directories: unknown = JSON.parse(parcels);
       if (!directories || Array.isArray(directories) || typeof directories !== 'object' || Object.values(directories).some(value => typeof value !== 'string')) throw new Error('Participant parcel directories must be a JSON object mapping agent IDs to approved paths.');
-      setPreview(await request<Preview>(`${base}/controller-previews`, controller.signal, { commonPreviewId, controllerPort: port, participantParcelDirs: directories, separateProcesses, ...(controllerJmx === '' ? {} : { controllerJmxPort: Number(controllerJmx) }), ...(brokerJmx === '' ? {} : { brokerJmxPort: Number(brokerJmx) }) }));
+      setPreview(await request<Preview>(`${base}/controller-previews`, controller.signal, { commonPreviewId, controllerPort: settings.controllerPort ?? 9093, participantParcelDirs: directories, separateProcesses, ...(settings.controllerJmxPort === undefined ? {} : { controllerJmxPort: settings.controllerJmxPort }), ...(settings.brokerJmxPort === undefined ? {} : { brokerJmxPort: settings.brokerJmxPort }) }));
     } catch (failure) { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Controller checks failed.'); }
     finally { if (!controller.signal.aborted) setBusy(false); }
   };
@@ -77,11 +75,8 @@ export function ExternalControllerReview({ clusterId, commonPreviewId, commonFre
     <h3>{separateProcesses ? 'Broker + Controller - separate processes' : 'Dynamic controller addition'}</h3>
     <p>The controller joins the dynamic quorum first. Existing services stay running.</p>
     <details className="add-node-identity">
-      <summary>Listener, monitoring and parcel settings</summary>
+      <summary>Participant parcel settings</summary>
     <div className="add-node-fields">
-      <label>Controller listener port<input aria-label="Controller listener port" type="number" min={1} max={65535} value={port} disabled={frozen} onChange={event => { setPort(Number(event.target.value)); setPreview(null); }} /></label>
-      <label>Controller monitoring port<input aria-label="Controller monitoring port" type="number" min={0} max={65535} placeholder="Inherit" value={controllerJmx} disabled={frozen} onChange={event => { setControllerJmx(event.target.value); setPreview(null); }} /><small>Leave empty to inherit. An existing exporter cannot be disabled.</small></label>
-      {separateProcesses && <label>Broker monitoring port<input aria-label="Broker monitoring port" type="number" min={0} max={65535} placeholder="Inherit" value={brokerJmx} disabled={frozen} onChange={event => { setBrokerJmx(event.target.value); setPreview(null); }} /><small>Listener and monitoring ports must be distinct across both processes.</small></label>}
       <label className="full">Participant cached parcel directories<textarea aria-label="Participant cached parcel directories" value={parcels} disabled={frozen} onChange={event => { setParcels(event.target.value); setPreview(null); }} /><small>Use {'{}'} when participants use the same cached parcel directory as the candidate. Otherwise map enrolled agent IDs to their actual approved parcel directories.</small></label>
     </div>
     </details>

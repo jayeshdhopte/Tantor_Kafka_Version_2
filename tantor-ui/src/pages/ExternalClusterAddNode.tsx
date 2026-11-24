@@ -1,9 +1,10 @@
+import { addNodeSettingsRequest, type DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, CircleAlert, Info, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CircleAlert, Info, Loader2, Plus, RefreshCw, ShieldCheck } from 'lucide-react';
 import { usePermissions } from '../hooks/usePermissions';
 import { useActiveClusterJobs } from '../hooks/useActiveClusterJobs';
-import { AddNodeConfigurationSummary, AddNodeDeploymentSettings, type DeploymentSettings } from '../components/AddNodeDeploymentSettings';
+import { AddNodeConfigurationSummary, AddNodeDeploymentSettings } from '../components/AddNodeDeploymentSettings';
 import { ExternalControllerReview } from '../components/ExternalControllerReview';
 import { newRequestKey } from '../utils/addNodeRequestKey';
 import { AddNodeRolePicker } from '../components/AddNodeRolePicker';
@@ -24,7 +25,7 @@ type ReadinessCheck = { code: string; name: string; status: string; expected: un
 type BrokerReview = { previewId: string; contextHash: string; expiresAt: string; planDigest: string; serviceName: string; configPath: string; executionEnabled: boolean; blockers: string[]; proposedPlan: { nodeId: number; kafkaClusterId: string; kafkaVersion: string; brokerRack: string } };
 type Accepted = { operationId: string; jobId: string; state: string; inventoryPublished?: boolean; error?: string };
 type Readiness = { id: string; contextHash?: string; status: string; expiresAt: string; checks: ReadinessCheck[]; deploymentEnabled: false; controllerCommonPassed?: boolean };
-const initialSettings: DeploymentSettings = { installPath: '/opt/tantor/kafka', configDirectory: '/opt/tantor/kafka/config', javaHome: '/usr/lib/jvm/java-21-openjdk', runtimeUser: 'kafka', brokerDataPaths: ['/opt/tantor-broker-storage/data'], brokerMetadataPath: '', brokerLogPath: '/opt/tantor-broker-storage/logs', brokerHeapXmx: '1G', controllerDataPaths: ['/opt/tantor-controller-storage/data'], controllerMetadataPath: '/opt/tantor-controller-storage/metadata', controllerLogPath: '/opt/tantor-controller-storage/logs', controllerHeapXmx: '1G' };
+const initialSettings: DeploymentSettings = { installPath: '/opt/tantor/kafka', artifactsDirectory: '/opt/tantor/parcels', brokerPort: 9092, controllerPort: 9093, brokerDataPaths: ['/opt/tantor-broker-storage/data'], brokerMetadataPath: '', brokerLogPath: '/opt/tantor-broker-storage/logs', brokerHeapXmx: '1G', controllerDataPaths: ['/opt/tantor-controller-storage/data'], controllerMetadataPath: '/opt/tantor-controller-storage/metadata', controllerLogPath: '/opt/tantor-controller-storage/logs', controllerHeapXmx: '1G' };
 const display = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value);
 
 async function read<T>(url: string, signal: AbortSignal): Promise<T> {
@@ -56,15 +57,14 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   const [hostId, setHostId] = useState('');
+  const [enrolling, setEnrolling] = useState(false);
   const [step, setStep] = useState(1);
   const [role, setRole] = useState<AddNodeRole>('broker');
   const [controllerAccepted, setControllerAccepted] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const [settings, setSettings] = useState<DeploymentSettings>(initialSettings);
   const [hostIp, setHostIp] = useState('');
-  const [parcelDir, setParcelDir] = useState('/opt/tantor/parcels');
   const [artifactId, setArtifactId] = useState('');
-  const [brokerPort, setBrokerPort] = useState(9092);
   const [readiness, setReadiness] = useState<Readiness | null>(null);
   const [readinessError, setReadinessError] = useState('');
   const [review, setReview] = useState<BrokerReview | null>(null);
@@ -110,7 +110,7 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
   const runChecks = async () => {
     invalidate(); const abort = new AbortController(); requestRef.current = abort; setChecking(true);
     try {
-      const response = await fetch(readinessUrl, { method: 'POST', signal: abort.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agentId: hostId, hostIp, parcelDir, artifactId, brokerPort, deploymentSettings: settings }) });
+      const response = await fetch(readinessUrl, { method: 'POST', signal: abort.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agentId: hostId, hostIp, parcelDir: settings.artifactsDirectory || initialSettings.artifactsDirectory, artifactId, brokerPort: role === 'controller' ? 9092 : settings.brokerPort ?? 9092, deploymentSettings: addNodeSettingsRequest(settings, role) }) });
       const body = await response.json().catch(() => null);
       if (!response.ok) throw new Error(body?.message || `Readiness could not run (${response.status}).`);
       if (!body?.id || !Array.isArray(body.checks) || !Number.isFinite(Date.parse(body.expiresAt)) || body.deploymentEnabled !== false) throw new Error('The server returned invalid external readiness evidence.');
@@ -199,12 +199,18 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                         {inventory.hosts.map(candidate => <option key={candidate.id} value={candidate.id} disabled={Boolean(unavailable(candidate))}>{candidate.hostname || candidate.agentName || candidate.id} — {address(candidate)}{unavailable(candidate) ? ` · ${unavailable(candidate)}` : ''}</option>)}
                       </select><small>Only online, unlinked external agents can be selected. Run the checks after reviewing the candidate profile.</small></label>
                     </div>
+                    <button type="button" className="add-node-button" onClick={() => setEnrolling(true)}><Plus size={16} /> Add Host</button>
+                    {enrolling && <ExternalHostEnrollment onClose={() => setEnrolling(false)} onSelect={candidate => {
+                      invalidate();
+                      setInventory({ cluster, hosts: [...inventory.hosts.filter(item => item.id !== candidate.id), candidate] });
+                      setHostId(candidate.id);
+                      setHostIp(candidate.ipAddresses ? address(candidate).split(', ')[0] : '');
+                      setEnrolling(false);
+                    }} />}
                     <AddNodeRolePicker role={role} disabled={!canNavigate} external onChange={value => { invalidate(); setRole(value); }} />
                     <AddNodeDeploymentSettings value={settings} role={role} disabled={!canNavigate} onChange={value => { invalidate(); setSettings(value); }}>
                       <label>Candidate IP<input aria-label="Candidate IP" value={hostIp} onChange={event => { invalidate(); setHostIp(event.target.value); }} /></label>
-                      <label>Cached parcel directory<input aria-label="Cached parcel directory" value={parcelDir} onChange={event => { invalidate(); setParcelDir(event.target.value); }} /></label>
                       <label>Approved artifact ID (optional)<input aria-label="Approved artifact ID" value={artifactId} onChange={event => { invalidate(); setArtifactId(event.target.value); }} /></label>
-                      {role !== 'controller' && <label>Broker listener port<input type="number" aria-label="Broker listener port" value={brokerPort} onChange={event => { invalidate(); setBrokerPort(Number(event.target.value)); }} /></label>}
                     </AddNodeDeploymentSettings>
                     {!inventory.hosts.some(candidate => !unavailable(candidate)) && <p className="add-node-notice warning" role="status">No eligible external host is currently enrolled. Enroll a host or restore its heartbeat, then refresh inventory.</p>}
                   </>}
@@ -223,7 +229,7 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                       <summary>Precheck results</summary>
                       <div className="add-node-table-wrap"><table className="add-node-table"><thead><tr><th>Check</th><th>Status</th><th>Observation and next step</th></tr></thead><tbody>{readiness.checks.filter(check => check.code !== 'RACK' || check.status !== 'PASS').map(check => <tr key={check.code}><th scope="row">{check.name}</th><td><span className="add-node-badge">{Date.parse(readiness.expiresAt) <= now ? 'EXPIRED' : check.status}</span></td><td><div>{display(check.observed)}</div>{check.status !== 'PASS' && <small>{check.remedy}</small>}</td></tr>)}</tbody></table></div>
                     </details>}
-                    {role !== 'broker' && <ExternalControllerReview key={role} separateProcesses={role === 'separate'} clusterId={clusterId} commonPreviewId={previewId || ''} commonFresh={role === 'controller' ? commonFresh : freshPass} onLockChange={setControllerAccepted} />}
+                    {role !== 'broker' && <ExternalControllerReview key={role} separateProcesses={role === 'separate'} clusterId={clusterId} commonPreviewId={previewId || ''} commonFresh={role === 'controller' ? commonFresh : freshPass} onLockChange={setControllerAccepted} settings={settings} />}
                   </>}
                   {step === 2 && role === 'broker' && <>
                     {review && <dl className="add-node-review"><dt>Broker node ID</dt><dd>{review.proposedPlan.nodeId} · proposed; reserved on submission</dd><dt>Service</dt><dd>{review.serviceName}</dd><dt>Configuration</dt><dd>{review.configPath}</dd></dl>}
@@ -235,4 +241,32 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                 </section>
               </>}
   </section>;
+}
+
+function ExternalHostEnrollment({ onClose, onSelect }: { onClose: () => void; onSelect: (host: ExternalHost) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [hosts, setHosts] = useState<ExternalHost[]>([]);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!dialog.current?.open) dialog.current?.showModal();
+    const abort = new AbortController();
+    const refresh = () => {
+      void read<ExternalHost[]>('/api/v1/ui/external-clusters/agents', abort.signal)
+        .then(agents => { if (!abort.signal.aborted) { setHosts(agents.filter(host => !unavailable(host))); setError(''); } })
+        .catch(() => { if (!abort.signal.aborted) setError('Unable to refresh enrolled external agents.'); });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 5000);
+    return () => { abort.abort(); window.clearInterval(timer); };
+  }, []);
+  return <dialog ref={dialog} className="add-node-config-dialog" aria-label="Add external host" onCancel={onClose}>
+    <h3>Add Host</h3>
+    <p>Start the external discovery agent on the target host with its approved credentials and Add Node inspection enabled.</p>
+    <dl><dt>Management server</dt><dd><code>{window.location.origin}</code></dd></dl>
+    {error && <p role="alert">{error}</p>}
+    {hosts.length === 0 ? <p role="status">Waiting for an online external agent.</p> : <ul>
+      {hosts.map(host => <li key={host.id}><button className="add-node-button" onClick={() => onSelect(host)}>{host.hostname || host.id} · {address(host)}</button></li>)}
+    </ul>}
+    <button type="button" className="add-node-button" onClick={onClose}>Close</button>
+  </dialog>;
 }

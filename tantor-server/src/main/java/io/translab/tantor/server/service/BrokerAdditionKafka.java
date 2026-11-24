@@ -48,7 +48,7 @@ public class BrokerAdditionKafka {
                 inherited=selected;
             }
             if((rackAware&&withoutRack)||rackAware==p.brokerRack().isBlank())throw new IllegalStateException("Explicit candidate rack must match whether the existing cluster uses rack awareness; resolve mixed existing rack settings.");
-            var result=new TreeMap<>(Objects.requireNonNull(inherited));
+            var result=new TreeMap<>(p.deploymentSettings()==null?Objects.requireNonNull(inherited):p.deploymentSettings().applyOverrides("broker",Objects.requireNonNull(inherited)));
             if(!p.brokerRack().isBlank())result.put("broker.rack",p.brokerRack());
             result.put("process.roles","broker");result.put("node.id",String.valueOf(p.nodeId()));
             String endpoint=(p.hostIp().contains(":")?"["+p.hostIp()+"]":p.hostIp())+":"+p.brokerPort();

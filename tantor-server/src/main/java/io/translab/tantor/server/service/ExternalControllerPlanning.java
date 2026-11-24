@@ -581,7 +581,7 @@ public class ExternalControllerPlanning {
             settings.controllerLogPath(),
             settings.controllerHeapXmx(),
             "",
-            inherited,
+            settings.applyOverrides("controller",inherited),
             monitoring);
     var processes = new ArrayList<KafkaExpansionPlan.Process>();
     processes.add(process);
@@ -641,7 +641,7 @@ public class ExternalControllerPlanning {
               settings.brokerLogPath(),
               settings.brokerHeapXmx(),
               common.brokerRack(),
-              brokerInherited,
+              settings.applyOverrides("broker",brokerInherited),
               brokerMonitoring));
     }
     var plan =

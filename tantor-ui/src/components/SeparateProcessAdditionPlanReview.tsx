@@ -1,4 +1,4 @@
-import type { DeploymentSettings } from './AddNodeDeploymentSettings';
+import type { DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { useCallback, useEffect, useState } from 'react';
 import { QuorumExpansionExecution, type CommonReadinessRefreshProps } from './QuorumExpansionExecution';
 import type { ReadinessPreview } from '../hooks/useAddNodeReadiness';
