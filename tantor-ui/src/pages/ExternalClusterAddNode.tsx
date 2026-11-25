@@ -26,7 +26,6 @@ type BrokerReview = { previewId: string; contextHash: string; expiresAt: string;
 type Accepted = { operationId: string; jobId: string; state: string; inventoryPublished?: boolean; error?: string };
 type Readiness = { id: string; contextHash?: string; status: string; expiresAt: string; checks: ReadinessCheck[]; deploymentEnabled: false; controllerCommonPassed?: boolean };
 const initialSettings: DeploymentSettings = { installPath: '/opt/tantor/kafka', artifactsDirectory: '/opt/tantor/parcels', brokerPort: 9092, controllerPort: 9093, brokerDataPaths: ['/opt/tantor-broker-storage/data'], brokerMetadataPath: '', brokerLogPath: '/opt/tantor-broker-storage/logs', brokerHeapXmx: '1G', controllerDataPaths: ['/opt/tantor-controller-storage/data'], controllerMetadataPath: '/opt/tantor-controller-storage/metadata', controllerLogPath: '/opt/tantor-controller-storage/logs', controllerHeapXmx: '1G' };
-const display = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value);
 
 async function read<T>(url: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(url, { signal, cache: 'no-store' });
@@ -227,7 +226,13 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                     <p role="status">{readiness ? `Readiness: ${Date.parse(readiness.expiresAt) <= now ? 'EXPIRED' : readiness.status}.` : 'Precheck has not run.'}</p>
                     {readiness && readiness.status !== 'CHECKING' && <details className="add-node-identity" open={!(role === 'controller' ? commonFresh : freshPass)}>
                       <summary>Precheck results</summary>
-                      <div className="add-node-table-wrap"><table className="add-node-table"><thead><tr><th>Check</th><th>Status</th><th>Observation and next step</th></tr></thead><tbody>{readiness.checks.filter(check => check.code !== 'RACK' || check.status !== 'PASS').map(check => <tr key={check.code}><th scope="row">{check.name}</th><td><span className="add-node-badge">{Date.parse(readiness.expiresAt) <= now ? 'EXPIRED' : check.status}</span></td><td><div>{display(check.observed)}</div>{check.status !== 'PASS' && <small>{check.remedy}</small>}</td></tr>)}</tbody></table></div>
+                      <div className="add-node-table-wrap"><table className="add-node-table">
+                        <thead><tr><th scope="col">Check</th><th scope="col">Status</th></tr></thead>
+                        <tbody>{readiness.checks.filter(check => check.code !== 'RACK' || check.status !== 'PASS').map(check => <tr key={check.code}>
+                          <th scope="row">{check.name}</th>
+                          <td><span className="add-node-badge">{Date.parse(readiness.expiresAt) <= now ? 'EXPIRED' : check.status}</span></td>
+                        </tr>)}</tbody>
+                      </table></div>
                     </details>}
                     {role !== 'broker' && <ExternalControllerReview key={role} separateProcesses={role === 'separate'} clusterId={clusterId} commonPreviewId={previewId || ''} commonFresh={role === 'controller' ? commonFresh : freshPass} onLockChange={setControllerAccepted} settings={settings} />}
                   </>}
