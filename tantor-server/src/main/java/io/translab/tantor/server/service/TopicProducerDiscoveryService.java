@@ -45,7 +45,18 @@ public class TopicProducerDiscoveryService {
         this.mapper = mapper;
     }
 
+    private AgentProducerObservations agentObservations;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setAgentObservations(AgentProducerObservations observations) {
+        this.agentObservations = observations;
+    }
+
     public Snapshot get(UUID clusterId, String topic) {
+        if (agentObservations != null) {
+            var collected = agentObservations.snapshot(clusterId, topic);
+            if (collected.isPresent()) return collected.get();
+        }
         if (directory == null) return Snapshot.unavailable();
         String kafkaId = externalClusters.findById(clusterId)
                 .filter(cluster -> !"DELETED".equalsIgnoreCase(cluster.getStatus()))

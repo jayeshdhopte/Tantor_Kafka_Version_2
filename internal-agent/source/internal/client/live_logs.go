@@ -28,7 +28,8 @@ type journalQuery struct {
 
 func (c *APIClient) RunLiveLogs(ctx context.Context, token string) {
 	if !logTokenPattern.MatchString(token) || !logHostPattern.MatchString(c.cfg.Agent.HostID) ||
-		c.baseURL.Scheme != "https" || c.cfg.Agent.InsecureSkipVerify {
+		(c.baseURL.Scheme != "http" && c.baseURL.Scheme != "https") ||
+		(c.baseURL.Scheme == "https" && c.cfg.Agent.InsecureSkipVerify) {
 		return
 	}
 	endpoint, err := c.endpoint("/api/v1/agents/" + c.cfg.Agent.HostID + "/live-logs")

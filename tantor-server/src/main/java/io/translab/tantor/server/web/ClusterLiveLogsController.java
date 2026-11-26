@@ -143,7 +143,7 @@ public class ClusterLiveLogsController {
         }
     }
 
-    private boolean authorized(String host, String provided) {
+    public boolean authorized(String host, String provided) {
         String expected = tokenFor(host);
         return !expected.isEmpty() && provided.length() == 64 && MessageDigest.isEqual(
                 expected.getBytes(StandardCharsets.UTF_8), provided.getBytes(StandardCharsets.UTF_8));

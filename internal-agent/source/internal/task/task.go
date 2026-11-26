@@ -42,6 +42,7 @@ func NewEngine(cfg *config.Config, c *client.APIClient, col *collect.Collector, 
 
 func (e *Engine) Start(ctx context.Context) {
 	go e.client.RunLiveLogs(ctx, os.Getenv("TANTOR_LIVE_LOG_TOKEN"))
+	go e.client.RunProducerObservations(ctx, os.Getenv("TANTOR_LIVE_LOG_TOKEN"), os.Getenv("TANTOR_PRODUCER_LOGS"))
 	registered := e.register()
 	pollTicker := time.NewTicker(time.Duration(e.cfg.Agent.PollInterval) * time.Second)
 	heartbeatTicker := time.NewTicker(time.Duration(e.cfg.Agent.HeartbeatInterval) * time.Second)
