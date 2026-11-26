@@ -14,8 +14,9 @@ import (
 )
 
 func TestExternalAddNodeInspectionIsExplicitAndCannotEnableMutation(t *testing.T) {
-	if len(buildVersion) > 128 || !strings.HasSuffix(buildVersion, "-an.5") {
-		t.Fatal("external version must fit the deployed VARCHAR(128) and retain the inspection marker")
+	// V116 stores capability-bearing versions as TEXT; retain both capability markers.
+	if !strings.HasSuffix(buildVersion, "-an.5") || !strings.Contains(buildVersion, ".java-upgrade.1.java-separate.1") {
+		t.Fatal("external version must retain Java separate-service and inspection capability markers")
 	}
 	cfg := RuntimeConfig{}
 	if err := validateAddNodeInspectionMode(cfg, 1000, "windows"); err != nil {
