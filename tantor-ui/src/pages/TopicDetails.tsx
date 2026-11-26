@@ -665,22 +665,33 @@ function TopicProducers({ baseUrl }: { baseUrl: string }) {
 
   useEffect(() => {
     const controller = new AbortController();
+    let inFlight = false;
     async function load() {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const response = await fetch(baseUrl + '/producers', { signal: controller.signal, cache: 'no-store' });
         if (!response.ok) throw new Error(await responseError(response));
         const data: ProducerSnapshot = await response.json();
-        if (!controller.signal.aborted) setSnapshot(data);
+        if (!controller.signal.aborted) {
+          setSnapshot(data);
+          setError('');
+        }
       } catch (requestError) {
         if (!controller.signal.aborted) {
           setError(requestError instanceof Error ? requestError.message : 'Could not load producer discovery.');
         }
       } finally {
+        inFlight = false;
         if (!controller.signal.aborted) setLoading(false);
       }
     }
     void load();
-    return () => controller.abort();
+    const timer = setInterval(() => void load(), 15000);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
   }, [baseUrl, refresh]);
 
   const notices = [];

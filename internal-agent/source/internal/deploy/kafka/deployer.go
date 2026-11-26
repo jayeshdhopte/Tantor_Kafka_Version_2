@@ -2239,6 +2239,9 @@ func (d *Deployer) createSystemdService(ctx context.Context, user, installDir st
 	if serviceName != "zookeeper" && major >= 4 && paths.AppLogDir != "" {
 		loggingPath := filepath.Join(installDir, "config", "tantor-"+serviceName+"-log4j2.xml")
 		body := logrotation.KafkaLog4j2(paths.AppLogDir, serviceName+".log")
+		if _, broker, _ := normalizeKRaftRole(kafkaRoleForTask(t)); broker {
+			body = logrotation.KafkaBrokerLog4j2(paths.AppLogDir, serviceName+".log")
+		}
 		tmp, err := os.CreateTemp("", "tantor-kafka-log4j2-")
 		if err != nil {
 			return err

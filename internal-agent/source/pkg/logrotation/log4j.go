@@ -18,6 +18,22 @@ func KafkaLog4j2(dir, name string) string {
 	return log4j2(dir, name, true)
 }
 
+// KafkaBrokerLog4j2 keeps Produce request evidence separate from application
+// logs. Only completed Produce requests are retained, with bounded disk usage.
+func KafkaBrokerLog4j2(dir, name string) string {
+	var escaped strings.Builder
+	xml.EscapeText(&escaped, []byte(dir))
+	appender := fmt.Sprintf(`<RollingFile name="ProducerRequests" fileName="%s/producer-requests.log" filePattern="%s/archive/producer-requests.%%i.log.gz" immediateFlush="true">
+  <RegexFilter regex='.*"requestApiKey"\s*:\s*0\b.*' onMatch="ACCEPT" onMismatch="DENY"/>
+  <PatternLayout pattern="%%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX}{UTC} %%m%%n"/>
+  <Policies><SizeBasedTriggeringPolicy size="10 MB"/></Policies>
+  <DefaultRolloverStrategy max="3"/>
+ </RollingFile>`, escaped.String(), escaped.String())
+	body := strings.Replace(log4j2(dir, name, true), "</Appenders>", appender+"</Appenders>", 1)
+	logger := `<Logger name="kafka.request.logger" level="debug" additivity="false"><AppenderRef ref="ProducerRequests"/></Logger>`
+	return strings.Replace(body, "<Loggers>", "<Loggers>"+logger, 1)
+}
+
 func log4j2(dir, name string, console bool) string {
 	escape := func(s string) string { var b strings.Builder; xml.EscapeText(&b, []byte(s)); return b.String() }
 	dir = escape(dir)
