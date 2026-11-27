@@ -1,3 +1,4 @@
+import { AddNodePrecheckProgress } from './AddNodePrecheckStatus';
 import type { DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -81,10 +82,9 @@ export function ExternalControllerReview({ clusterId, commonPreviewId, commonFre
     </div>
     </details>
     {!operation && !unknown && <button className="add-node-button" disabled={!commonFresh || frozen} onClick={() => void run()}>{busy || checking ? 'Checking selected-layout readiness…' : separateProcesses ? 'Run separate-process checks' : 'Run controller checks'}</button>}
-    {preview && <>
+    <AddNodePrecheckProgress running={checking} />
+    {preview && !checking && <>
       <p role="status">{separateProcesses ? 'Separate-process readiness' : 'Controller readiness'}: {Date.parse(preview.expiresAt) <= now ? 'EXPIRED' : preview.status}.</p>
-      <dl className="add-node-review"><dt>Quorum mode</dt><dd>DYNAMIC</dd><dt>Controller node ID</dt><dd>{preview.proposedControllerId ?? 'Awaiting observations'}</dd><dt>Kafka cluster ID</dt><dd>{preview.kafkaClusterId || 'Awaiting observations'}</dd><dt>Kafka version</dt><dd>{preview.kafkaVersion || 'Awaiting observations'}</dd><dt>Service</dt><dd>{preview.serviceName}</dd><dt>Configuration</dt><dd>{preview.configPath || 'Awaiting observations'}</dd>{separateProcesses && <><dt>Broker node ID</dt><dd>{preview.proposedBrokerId ?? 'Awaiting observations'}</dd><dt>Broker service</dt><dd>{preview.brokerServiceName || 'broker.service'}</dd><dt>Broker configuration</dt><dd>{preview.brokerConfigPath || 'Awaiting observations'}</dd></>}</dl>
-      {preview.processes && preview.processes.length > 0 && <div className="add-node-table-wrap"><table className="add-node-table"><thead><tr><th>Process / ID</th><th>Service / configuration</th><th>Ports / maximum heap</th><th>Storage / logs</th></tr></thead><tbody>{preview.processes.map(process => <tr key={process.role}><td>{process.role} / {process.nodeId}</td><td>{process.serviceName}<br />{process.configPath}</td><td>Listener {process.port}; monitoring {process.jmxPort || 'disabled'}<br />{process.heapXmx}</td><td>Data: {process.dataPaths.join(', ')}<br />Metadata: {process.metadataPath || 'first data directory'}<br />Logs: {process.logPath}</td></tr>)}</tbody></table></div>}
       <table className="add-node-table"><thead><tr><th>External agent</th><th>Role / node ID</th><th>Runtime observation</th></tr></thead><tbody>{preview.participants.map(participant => <tr key={participant.serviceId}><td>{participant.agentId}</td><td>{participant.role} · {participant.nodeId}</td><td>{participant.status}</td></tr>)}</tbody></table>
       {preview.blockers.map(blocker => <p className="add-node-notice warning" key={blocker}>{blocker}</p>)}
     </>}

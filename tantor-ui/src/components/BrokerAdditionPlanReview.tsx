@@ -5,7 +5,7 @@ import type { ReadinessPreview } from '../hooks/useAddNodeReadiness';
 type Review = {
   previewId: string; contextHash: string; expiresAt: string; executionEnabled: boolean; blocker: string;
   proposedPlan: { schemaVersion: string; hostId: string; contextHash: string; nodeId: number; kafkaClusterId: string;
-    brokerPort: number; quorumMode: string; dataPaths: string[]; controllerEndpoints: string[]; artifactChecksum: string; brokerRack?: string; deploymentSettings?: { configDirectory: string; installPath: string; brokerHeapXmx: string } };
+    dataPaths: string[]; brokerRack?: string };
   executionSteps: string[];
 };
 
@@ -61,15 +61,6 @@ export function BrokerAdditionPlanReview({ clusterId, preview, acknowledgedContr
     finally { setSubmitting(false); }
   };
   return <div>
-    <dl className="add-node-review">
-      <dt>Proposed broker ID</dt><dd>{review.proposedPlan.nodeId} · not reserved</dd>
-      <dt>Broker configuration</dt><dd>{review.proposedPlan.schemaVersion !== 'add-broker/v1' ? 'broker.properties' : 'server.properties (existing contract)'}</dd>
-      {review.proposedPlan.deploymentSettings && <><dt>Service</dt><dd>broker.service</dd><dt>Configuration path</dt><dd>{review.proposedPlan.deploymentSettings.configDirectory}/broker.properties</dd><dt>Installation / heap</dt><dd>{review.proposedPlan.deploymentSettings.installPath} · {review.proposedPlan.deploymentSettings.brokerHeapXmx}</dd></>}
-      <dt>Controller discovery</dt><dd>{review.proposedPlan.quorumMode} · existing controllers only</dd>
-      <dt>Approved package SHA-256</dt><dd><code style={{ overflowWrap: 'anywhere' }}>{review.proposedPlan.artifactChecksum}</code></dd>
-    </dl>
-    <p>The execution flow will perform these steps:</p>
-    <ol>{review.executionSteps.map(step => <li key={step}>{step}</li>)}</ol>
     <p>{review.blocker}</p>
     {submitError && <p role="alert">{submitError}</p>}
     <button className="add-node-button primary" disabled={!review.executionEnabled || submitting} onClick={() => void deploy()}>{submitting ? 'Submitting broker…' : 'Deploy Node'}</button>

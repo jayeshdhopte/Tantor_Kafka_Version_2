@@ -53,6 +53,51 @@ func TestMissingMeasurementsRemainBlockedAndNoMutationCommands(t *testing.T) {
 		}
 	}
 }
+
+type sizingExecutor struct {
+	readOnlyExecutor
+	resources string
+}
+
+func (e *sizingExecutor) Run(ctx context.Context, cmd string, args ...string) (string, string, error) {
+	if cmd == "bash" && len(args) > 1 {
+		switch {
+		case strings.Contains(args[1], "MemAvailableKiB="):
+			return e.resources, "", nil
+		case strings.Contains(args[1], "findmnt"):
+			return "Writable persistent mount", "", nil
+		}
+	}
+	return e.readOnlyExecutor.Run(ctx, cmd, args...)
+}
+
+func TestBrokerSizingUsesMeasuredAvailableMemory(t *testing.T) {
+	for _, tc := range []struct {
+		name, heap, resources, want string
+	}{
+		{"usable heap above policy floor", "3G", "MemAvailableKiB=8388608 load1=0 cpus=4", "PASS"},
+		{"insufficient available memory", "3G", "MemAvailableKiB=4194304 load1=0 cpus=4", "FAIL"},
+		{"missing memory measurement", "3G", "", "UNKNOWN"},
+		{"invalid heap", "0G", "MemAvailableKiB=8388608 load1=0 cpus=4", "FAIL"},
+		{"overflowing heap", "9999999999999999999G", "MemAvailableKiB=8388608 load1=0 cpus=4", "FAIL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Request{HostIP: "127.0.0.1", BrokerPort: "0", Ports: []string{"0"}, DataPaths: []string{filepath.Join(t.TempDir(), "data")},
+				RuntimeUser: "kafka", HeapXmx: tc.heap, MinAvailableMemoryMb: 4096, MinDiskGb: 20, MinInodes: 10000}
+			report := Inspect(context.Background(), r, "candidate", &sizingExecutor{resources: tc.resources})
+			for _, check := range report.Checks {
+				if check.Code == "B03" {
+					if check.Status != tc.want {
+						t.Fatalf("broker sizing status = %s, want %s", check.Status, tc.want)
+					}
+					return
+				}
+			}
+			t.Fatal("broker sizing check missing")
+		})
+	}
+}
+
 func TestStorageRejectsAnyExistingData(t *testing.T) {
 	dir := t.TempDir()
 	if err := emptyStorage(dir); err != nil {

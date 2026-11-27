@@ -143,8 +143,7 @@ export function AddNodeDeploymentSettings({
 export function AddNodeConfigurationSummary({ value, role }: { value: DeploymentSettings; role: AddNodeRole }) {
   return <>
     <dt>Install Directory</dt><dd>{value.installPath}</dd>
-    <dt>Configuration</dt><dd>{value.installPath}/config</dd>
-    <dt>Artifacts Directory</dt><dd>{value.artifactsDirectory || 'Host cache'}</dd>
+    {value.artifactsDirectory && <><dt>Artifacts Directory</dt><dd>{value.artifactsDirectory}</dd></>}
     {selectedProcesses(role).map(process => <ProcessSummary key={process} process={process} value={value} />)}
   </>;
 }
@@ -153,10 +152,15 @@ function ProcessSummary({ process, value }: { process: 'broker' | 'controller'; 
   const overrides = Object.entries(value[`${process}Properties`] ?? {});
   return <>
     <dt>{process === 'broker' ? 'Broker' : 'Controller'}</dt>
-    <dd><strong>{process}.service · {process}.properties</strong>
+    <dd>
       <small>Data {value[`${process}DataPaths`].join(', ')} · logs {value[`${process}LogPath`]}</small>
-      <small>Metadata {value[`${process}MetadataPath`] || 'First data directory'}</small>
-      <small>Heap {value[`${process}HeapXms`] || 'JVM default'} to {value[`${process}HeapXmx`]} · port {value[`${process}Port`] ?? 'Inherited'} · JMX {value[`${process}JmxPort`] ?? 'Inherited'}</small>
+      {value[`${process}MetadataPath`] && <small>Metadata {value[`${process}MetadataPath`]}</small>}
+      <small>
+        {value[`${process}HeapXms`] && <>Min heap {value[`${process}HeapXms`]} · </>}
+        Max heap {value[`${process}HeapXmx`]}
+        {value[`${process}Port`] !== undefined && <> · Port {value[`${process}Port`]}</>}
+        {value[`${process}JmxPort`] !== undefined && <> · JMX port {value[`${process}JmxPort`]}</>}
+      </small>
       {overrides.length > 0 && <small>{overrides.map(([key, value]) => `${key}=${value}`).join(' · ')}</small>}
     </dd>
   </>;

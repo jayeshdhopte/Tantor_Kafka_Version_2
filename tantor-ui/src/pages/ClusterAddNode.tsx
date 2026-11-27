@@ -1,3 +1,4 @@
+import { AddNodePrecheckStatus } from '../components/AddNodePrecheckStatus';
 import { addNodeSettingsRequest, type DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { AgentConnectivityModal } from '../components/AgentConnectivityModal';
 import { useEffect, useRef, useState } from 'react';
@@ -5,14 +6,14 @@ import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, CircleAlert, Info, Loader2, Plus, RefreshCw, ShieldCheck } from 'lucide-react';
 import { usePermissions } from '../hooks/usePermissions';
 import { useActiveClusterJobs } from '../hooks/useActiveClusterJobs';
-import { useAddNodeReadiness, type ReadinessCheck } from '../hooks/useAddNodeReadiness';
+import { useAddNodeReadiness } from '../hooks/useAddNodeReadiness';
 import './ClusterAddNode.css';
 import { AddNodeConfigurationSummary, AddNodeDeploymentSettings } from '../components/AddNodeDeploymentSettings';
 import { BrokerAdditionPlanReview } from '../components/BrokerAdditionPlanReview';
 import { ControllerAdditionPlanReview } from '../components/ControllerAdditionPlanReview';
 import { SeparateProcessAdditionPlanReview } from '../components/SeparateProcessAdditionPlanReview';
 
-import { AddNodeControllerSummary, AddNodeRolePicker } from '../components/AddNodeRolePicker';
+import { AddNodeRolePicker } from '../components/AddNodeRolePicker';
 import { ADD_NODE_ROLES, ADD_NODE_STEPS, observedControllerCount, type AddNodeRole } from '../utils/kafkaDeploymentRoles';
 
 type Host = {
@@ -160,16 +161,9 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
   const runPrecheck = () => { if (canPrecheck) void readiness.run(); };
   const selectRole = (value: typeof role) => {
     setRole(value);
+    setPreviewRevision(current => current + 1);
     setAcknowledgedControllerCount(undefined);
   };
-  const checkTable = (checks: ReadinessCheck[]) => <div className="add-node-table-wrap"><table className="add-node-table">
-    <thead><tr><th scope="col">Check</th><th scope="col">Status</th></tr></thead>
-    <tbody>{checks.map(check => <tr key={check.code}>
-      <th scope="row">{check.name}<small>{check.code} · {check.source}</small></th>
-      <td><span className={`add-node-badge ${check.status.toLowerCase()}`}>{check.status === 'PASS' ? 'Passed' : check.status === 'FAIL' ? 'Failed' : check.status === 'UNKNOWN' ? 'Unknown' : 'Blocked'}</span></td>
-    </tr>)}</tbody>
-  </table></div>;
-
   return <section className="add-node-page animate-fade-in" aria-labelledby="add-node-title">
     <nav className="add-node-breadcrumb" aria-label="Breadcrumb">
       <Link to="/clusters">Cluster</Link><span>/</span>
@@ -232,9 +226,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                   <dl className="add-node-review">
                     <dt>Target host</dt><dd>{selectedHost?.hostname || hostId}<small>{selectedHost ? hostAddress(selectedHost) : ''}</small></dd>
                     <dt>Process roles</dt><dd>{ADD_NODE_ROLES.find(option => option.id === role)?.label}</dd>
-                    <AddNodeControllerSummary role={role} liveCount={liveControllerCount} inventoryCount={inventoryControllerCount} />
-                    <dt>Kafka version</dt><dd>{reported(cluster.kafkaVersion)}</dd>
-                    <dt>Kafka cluster ID</dt><dd><code>{reported(cluster.kafkaClusterId)}</code></dd>
+                    <dt>Cluster ID</dt><dd><code>{reported(cluster.kafkaClusterId)}</code></dd>
                     {deploymentSettings && <AddNodeConfigurationSummary value={deploymentSettings} role={role} />}
                   </dl>
                   {confirmationRequired && <div className="add-node-notice warning">
@@ -245,14 +237,9 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                     </span>
                   </div>}
                   <button className="add-node-button" disabled={!canPrecheck || readiness.running} onClick={runPrecheck}><ShieldCheck size={16} /> {readiness.preview || readiness.error ? 'Run Precheck Again' : 'Run Precheck'}</button>
-                  {readiness.error && <div className="add-node-notice error" role="alert">{readiness.error} Rerun checks after resolving the issue.</div>}
-                  {readiness.running && <div className="add-node-loading" role="status"><Loader2 size={18} className="spin" /> Running precheck…</div>}
-                  {(readiness.expired || readiness.preview?.status === 'STALE') && <div className="add-node-notice warning">Precheck expired. Run it again before deploying.</div>}
-                  {readiness.preview && !readiness.running && <details className="add-node-identity" open={!precheckPassed}>
-                    <summary>Precheck results</summary>
-                    {checkTable(readiness.preview.checks.filter(check => (role !== 'controller' || check.phase === 'COMMON') && (check.code !== 'B_RACK' || check.status !== 'PASS')))}
-                  </details>}
-                  {precheckPassed && <p role="status">{role === 'broker' ? 'Precheck successful.' : 'Common precheck successful. Complete the selected layout checks below.'}</p>}
+                  <AddNodePrecheckStatus running={readiness.running} passed={precheckPassed}
+                    expired={readiness.expired || ['EXPIRED', 'STALE'].includes(readiness.preview?.status ?? '')} error={readiness.error}
+                    checks={readiness.preview?.checks.filter(check => role !== 'controller' || check.phase === 'COMMON')} commonOnly={role !== 'broker'} />
                   {canPrecheck && role === 'separate' && <SeparateProcessAdditionPlanReview clusterId={clusterId} hostId={hostId} brokerRack={String(readiness.preview?.brokerPlan.brokerRack || '')} commonPreview={readiness.preview} onRefreshCommon={runPrecheck} commonRunning={readiness.running} commonError={readiness.error} acknowledgedControllerCount={acknowledgedControllerCount} />}
                   {canPrecheck && role === 'controller' && <ControllerAdditionPlanReview clusterId={clusterId} hostId={hostId} commonPreview={readiness.preview} onRefreshCommon={runPrecheck} commonRunning={readiness.running} commonError={readiness.error} acknowledgedControllerCount={acknowledgedControllerCount} />}
                   {canPrecheck && role === 'broker' && precheckPassed && readiness.preview && <BrokerAdditionPlanReview key={readiness.preview.previewId} clusterId={clusterId} preview={readiness.preview} acknowledgedControllerCount={acknowledgedControllerCount} />}

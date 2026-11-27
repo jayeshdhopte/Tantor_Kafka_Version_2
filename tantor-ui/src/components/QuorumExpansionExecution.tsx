@@ -1,3 +1,4 @@
+import { AddNodePrecheckProgress } from './AddNodePrecheckStatus';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { ReadinessPreview } from '../hooks/useAddNodeReadiness';
@@ -99,10 +100,8 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
     {runtimeTaskIds.length !== expectedParticipants && <p role="status">Inspect each existing participant above. Only fresh approved observations count toward validation.</p>}
     {maintenanceRequired && <label><input type="checkbox" checked={acknowledged} disabled={busy || Boolean(review)} onChange={event => setAcknowledged(event.target.checked)} /> I have scheduled downtime for existing brokers and controllers, following the static quorum script.</label>}
     <button className="add-node-button" disabled={!readyToCheck || busy || polling && fresh} onClick={() => void check()}>{busy || polling && fresh ? 'Checking…' : 'Run Layout Precheck'}</button>
-    {review && <><p role="status">{fresh && review.status === 'PASS' ? 'Precheck successful' : fresh ? review.status : 'EXPIRED'} · {review.message}</p>
-      <p>Kafka {review.proposedPlan.kafkaVersion} · cluster <code>{review.proposedPlan.kafkaClusterId}</code> · {review.proposedPlan.quorumMode}</p>
-      {review.proposedPlan.deploymentSettings && <p>Installation: <code>{review.proposedPlan.deploymentSettings.installPath}</code> · Configuration: <code>{review.proposedPlan.deploymentSettings.configDirectory}</code> · services: {layout === 'SEPARATE' ? 'broker.service, controller.service' : 'controller.service'}</p>}
-      <ul>{review.proposedPlan.processes.map(process => <li key={process.role}>{process.role} · node ID {process.nodeId} · heap {process.heapXmx}<br />{process.dataPaths.join(', ')}{process.metadataPath && ` · metadata ${process.metadataPath}`}<br />Logs: {process.logPath}</li>)}</ul>
+    <AddNodePrecheckProgress running={!error && (polling && fresh || busy && !review)} />
+    {review && !(polling && fresh) && <><p role="status">{fresh && review.status === 'PASS' ? 'Precheck successful' : fresh ? review.status : 'EXPIRED'} · {review.message}</p>
       {review.status === 'PASS' && !review.executionEnabled && <p>Execution remains held until release acceptance is complete.</p>}
     </>}
     {error && <><p role="alert" className="add-node-remedy">{error}</p>{polling && <button className="add-node-button" onClick={() => setRevision(value => value + 1)}>Refresh check status</button>}</>}

@@ -16,17 +16,3 @@ export function AddNodeRolePicker({ role, onChange, disabled, external }: {
     </label>)}
   </fieldset>;
 }
-
-export function AddNodeControllerSummary({ role, liveCount, inventoryCount }: {
-  role: AddNodeRole; liveCount?: number; inventoryCount?: number;
-}) {
-  const count = liveCount ?? inventoryCount;
-  const addition = role === 'broker' ? 0 : 1;
-  return <>
-    <dt>Controllers</dt>
-    <dd>
-      {count === undefined ? 'Existing quorum size available after precheck' : `${count} existing · ${count + addition} planned after addition`}
-      <small>{addition === 0 ? 'Controller membership stays the same' : 'Adds one controller voter'}{count !== undefined && (liveCount === undefined ? ' · Cluster inventory' : ' · Live quorum')}</small>
-    </dd>
-  </>;
-}

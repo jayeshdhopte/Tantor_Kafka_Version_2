@@ -1,4 +1,3 @@
-import type { DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { useCallback, useEffect, useState } from 'react';
 import { QuorumExpansionExecution, type CommonReadinessRefreshProps } from './QuorumExpansionExecution';
 import type { ReadinessPreview } from '../hooks/useAddNodeReadiness';
@@ -23,7 +22,6 @@ export function SeparateProcessAdditionPlanReview(props: { clusterId: string; ho
 }
 
 function SeparateReviewSession({ clusterId, hostId, brokerRack, commonPreview, onRefreshCommon, commonRunning, commonError, acknowledgedControllerCount }: { clusterId: string; hostId: string; brokerRack: string; commonPreview: ReadinessPreview | null } & CommonReadinessRefreshProps) {
-  const settings = commonPreview?.brokerPlan.deploymentSettings as DeploymentSettings | undefined;
   const [review, setReview] = useState<Review | null>(null);
   const [runtimeEvidence, setRuntimeEvidence] = useState<Record<string, string>>({});
   const onRuntimeEvidence = useCallback((serviceId: string, taskId: string | null) => {
@@ -59,24 +57,8 @@ function SeparateReviewSession({ clusterId, hostId, brokerRack, commonPreview, o
     <p>One fresh host, two Kafka JVMs. Both retain the existing Kafka cluster ID and version. The controller must be verified before the broker starts.</p>
     <button className="add-node-button" onClick={() => { setError(''); setExpired(true); setRevision(value => value + 1); }}>Refresh separate-process plan</button>
     {error ? <p role="alert" className="add-node-remedy">{error}</p> : !review ? <p role="status">Reading the live quorum and planning both process identities…</p> : <>
-      <dl className="add-node-review">
-        <dt>Quorum</dt><dd>{review.quorumMode}</dd><dt>Kafka version</dt><dd>{review.kafkaVersion} · inherited by both processes</dd>
-        <dt>Kafka cluster ID</dt><dd><code>{review.kafkaClusterId}</code></dd>
-        <dt>Impact</dt><dd>{review.maintenanceRequired ? 'Static script plan: planned broker/controller downtime; maintenance acknowledgement required.' : review.quorumMode === 'DYNAMIC' ? 'Observer admission, then broker start. Existing services remain running.' : 'Quorum mode unknown; no workflow selected.'}</dd>
-      </dl>
+      {review.maintenanceRequired && <p role="status">Static quorum expansion requires planned downtime.</p>}
       {expired && <p role="alert">This separate-process review expired. Refresh it for current observations.</p>}
-      <h4>Two proposed processes · IDs are not reserved</h4>
-      <div className="add-node-table-wrap"><table className="add-node-table"><thead><tr><th>Process / proposed ID</th><th>Configuration / proposed unit</th><th>Listener</th><th>Required directory separation</th></tr></thead><tbody>
-        {review.processes.map(process => <tr key={process.role}>
-          <th scope="row">{process.role} · {process.nodeId ?? 'Unavailable'}<small>process.roles={process.processRoles}</small></th>
-          <td><code>{settings ? `${settings.configDirectory}/${process.configurationFile}` : process.configurationFile}</code><br />{settings ? `${process.role}.service` : process.serviceName || 'Unresolved'}</td>
-          <td>{process.listenerPort ?? 'Not observed'}<br /><small>Port binding not inspected</small></td>
-          <td>{process.requiredDirectories.join(' · ')}<br /><small>Relative layout only; absolute paths, mounts and ownership are not inspected.</small></td>
-        </tr>)}
-      </tbody></table></div>
-      <h4>Two-process readiness</h4>
-      <p>A broker-only readiness pass does not validate this layout. Run Layout Precheck below completes the pending checks for both JVMs.</p>
-      <ul>{review.checks.filter(check => check.phase === 'SEPARATE' && check.code !== 'S05').map(check => <li key={check.code}><strong>{check.name} · {check.status}</strong><p>{check.expected}<br />{check.observed}</p></li>)}</ul>
       {review.participants?.length > 0 && <><h4>Existing participant observations</h4><ParticipantInspectionTable clusterId={clusterId} contextHash={review.contextHash} participants={review.participants} onRuntimeEvidence={onRuntimeEvidence} /></>}
       <QuorumExpansionExecution clusterId={clusterId} hostId={hostId} layout="SEPARATE" brokerRack={brokerRack} commonPreview={commonPreview} runtimeTaskIds={Object.values(runtimeEvidence)} expectedParticipants={new Set(review.participants.map(p => p.serviceId).filter(Boolean)).size} maintenanceRequired={review.maintenanceRequired} planCurrent={!expired} planContextHash={review.contextHash} onRefreshCommon={onRefreshCommon} commonRunning={commonRunning} commonError={commonError} acknowledgedControllerCount={acknowledgedControllerCount} />
       <details className="add-node-identity"><summary>Workflow and recovery details</summary>

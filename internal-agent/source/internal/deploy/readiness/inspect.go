@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io.translab/tantor-agent/internal/deploy/layout"
+	"math"
 	"net"
 	"os"
 	"path"
@@ -264,7 +265,7 @@ arch=$(uname -m); [ "$arch" = x86_64 ] || [ "$arch" = aarch64 ] || exit 1
 systemctl --version | head -n1
 [ "$(timedatectl show -p NTPSynchronized --value)" = yes ] || exit 1
 [ "$(cat /proc/sys/fs/nr_open)" -ge "$1" ]`, strconv.Itoa(r.LimitNofile))
-	_, resourceOK := measure("C18", "Available host resources", fmt.Sprintf("Available RAM >= %d MiB and load <= logical CPU count", r.MinAvailableMemoryMb), `free_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+	resources, resourceOK := measure("C18", "Available host resources", fmt.Sprintf("Available RAM >= %d MiB and load <= logical CPU count", r.MinAvailableMemoryMb), `free_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
 load=$(cut -d' ' -f1 /proc/loadavg); cpus=$(getconf _NPROCESSORS_ONLN)
 printf 'MemAvailableKiB=%s load1=%s cpus=%s\n' "$free_kb" "$load" "$cpus"
 [ -n "$free_kb" ] && [ "$free_kb" -ge "$1" ] && awk -v l="$load" -v c="$cpus" 'BEGIN { exit !(c>0 && l<=c) }'`, strconv.Itoa(r.MinAvailableMemoryMb*1024))
@@ -284,10 +285,20 @@ for path in "$@"; do
   runuser -u "$user" -- test -w "$parent" || exit 1
   runuser -u "$user" -- test -x "$parent" || exit 1
 done`, append([]string{r.RuntimeUser, strconv.Itoa(r.MinDiskGb * 1024 * 1024), strconv.Itoa(r.MinInodes)}, append(paths, r.LogPath)...)...)
-	if resourceOK && mountsOK && heapBytes(r.HeapXmx) > 0 && heapBytes(r.HeapXmx) <= int64(r.MinAvailableMemoryMb)*1024*1024/2 {
-		put("B03", "Broker memory/storage profile", "PASS", "Configured heap <= half the minimum available-memory admission threshold", r.HeapXmx, "")
-	} else {
-		put("B03", "Broker memory/storage profile", "UNKNOWN", "Explicit heap, sufficient memory and persistent storage", r.HeapXmx, "Set a supported heap profile and resolve memory/mount checks; workload throughput sizing still needs a deployment profile.")
+	var availableKiB int64
+	_, memoryErr := fmt.Sscanf(resources, "MemAvailableKiB=%d", &availableKiB)
+	heap := heapBytes(r.HeapXmx)
+	const sizingExpectation = "Valid maximum heap; available RAM at least twice the heap; persistent storage ready"
+	sizingObserved := map[string]any{"heapXmx": r.HeapXmx, "availableMemoryKiB": availableKiB}
+	switch {
+	case heap <= 0:
+		put("B03", "Broker memory/storage profile", "FAIL", sizingExpectation, sizingObserved, "Set a valid Broker Max Heap.")
+	case !resourceOK || !mountsOK || memoryErr != nil:
+		put("B03", "Broker memory/storage profile", "UNKNOWN", sizingExpectation, sizingObserved, "Resolve the host resources or persistent storage check, then rerun prechecks.")
+	case heap/512 > availableKiB:
+		put("B03", "Broker memory/storage profile", "FAIL", sizingExpectation, sizingObserved, "Reduce Broker Max Heap or free memory on the host, then rerun prechecks.")
+	default:
+		put("B03", "Broker memory/storage profile", "PASS", sizingExpectation, sizingObserved, "")
 	}
 
 	configOK := r.SecurityMode == "PLAINTEXT" && (r.QuorumMode == "STATIC" || r.QuorumMode == "DYNAMIC") && len(r.ControllerEndpoints) > 0 && identityOK
@@ -471,10 +482,13 @@ func heapBytes(raw string) int64 {
 	if len(match) < 3 {
 		return 0
 	}
-	size, _ := strconv.ParseInt(match[1], 10, 64)
+	size, err := strconv.ParseInt(match[1], 10, 64)
 	factor := int64(1024 * 1024)
 	if strings.EqualFold(match[2], "g") {
 		factor *= 1024
+	}
+	if err != nil || size > math.MaxInt64/factor {
+		return 0
 	}
 	return size * factor
 }

@@ -139,9 +139,12 @@ function expand(node) {
   if (typeof node.type === 'function') return expand(node.type(node.props));
   return [node, ...expand(node.props?.children)];
 }
-test('Add Node retains the current role-specific profile and derived configuration path', () => {
-  const { AddNodeDeploymentSettings } = load('components/AddNodeDeploymentSettings.tsx', {
+test('Add Node preserves role-specific inputs and previews the selected install path', () => {
+  const { AddNodeDeploymentSettings, AddNodeConfigurationSummary } = load('components/AddNodeDeploymentSettings.tsx', {
     react: { ...React, useState: initial => [initial, () => {}], useRef: () => ({ current: null }), useEffect: () => {} },
+    './KafkaPropertyTable': {},
+    '../utils/kafkaDeploymentRoles': {},
+    '../pages/ClusterDeployment.css': {},
   });
   const value = { installPath: '/opt/kafka', configDirectory: '/opt/kafka/config', javaHome: '/jdk', runtimeUser: 'kafka',
     brokerDataPaths: ['/data/broker'], brokerMetadataPath: '', brokerLogPath: '/logs/broker', brokerHeapXmx: '1G',
@@ -153,9 +156,9 @@ test('Add Node retains the current role-specific profile and derived configurati
   const installLabel = nodes.find(node => node.type === 'label' && node.props.children?.[0] === 'Install Directory');
   installLabel.props.children[1].props.onChange({ target: { value: '/srv/kafka' } });
   assert.equal(changed.installPath, '/srv/kafka');
-  const { AddNodeConfigurationSummary } = load('components/AddNodeDeploymentSettings.tsx', { react: { ...React, useState: initial => [initial, () => {}], useRef: () => ({ current: null }), useEffect: () => {} } });
   const summary = expand(AddNodeConfigurationSummary({ value: changed, role: 'broker' }));
-  assert(summary.some(node => node.type === 'dd' && Array.isArray(node.props.children) && node.props.children.join('') === '/srv/kafka/config'));
+  assert(summary.some(node => node.type === 'dd' && node.props.children === '/srv/kafka'));
+  assert(!summary.some(node => node.type === 'dt' && ['Configuration', 'Controller'].includes(node.props.children)));
   assert.equal(changed.javaHome, '/jdk');
   assert.equal(changed.runtimeUser, 'kafka');
   assert(nodes.some(node => node.type === 'button' && Array.isArray(node.props.children) && node.props.children.includes(' Config')));

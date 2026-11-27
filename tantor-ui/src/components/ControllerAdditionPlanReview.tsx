@@ -50,12 +50,7 @@ function ControllerReviewSession({ clusterId, hostId, commonPreview, onRefreshCo
     <p>This review does not reserve an ID, stop services, format storage, migrate the quorum or admit a controller.</p>
     <button className="add-node-button" onClick={() => { setError(''); setExpired(true); setRevision(v => v + 1); }}>Refresh controller plan</button>
     {error ? <p role="alert" className="add-node-remedy">{error}</p> : !review ? <p role="status">Reading the live quorum and registered service inventory…</p> : <>
-      <dl className="add-node-review">
-        <dt>Quorum</dt><dd>{review.quorumMode}</dd><dt>Kafka version</dt><dd>{review.kafkaVersion} · inherited</dd>
-        <dt>Kafka cluster ID</dt><dd><code>{review.kafkaClusterId}</code></dd>
-        <dt>Proposed controller ID</dt><dd>{review.proposedControllerId ?? 'Unavailable'} · not reserved</dd>
-        <dt>Impact</dt><dd>{review.maintenanceRequired ? 'Planned broker/controller downtime using the static maintenance workflow.' : review.quorumMode === 'DYNAMIC' ? 'Observer catch-up and voter admission; existing nodes remain running.' : 'Unknown quorum mode; no execution path selected.'}</dd>
-      </dl>
+      {review.maintenanceRequired && <p role="status">Static quorum expansion requires planned downtime.</p>}
       {expired && <p role="alert">This review expired. Refresh it before discussing the maintenance plan.</p>}
       <h4>Existing services in scope</h4>
       <ParticipantInspectionTable clusterId={clusterId} contextHash={review.contextHash} participants={review.participants} onRuntimeEvidence={onRuntimeEvidence} />

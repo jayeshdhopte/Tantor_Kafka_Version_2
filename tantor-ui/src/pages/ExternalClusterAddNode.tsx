@@ -1,3 +1,4 @@
+import { AddNodePrecheckStatus } from '../components/AddNodePrecheckStatus';
 import { addNodeSettingsRequest, type DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
@@ -7,8 +8,8 @@ import { useActiveClusterJobs } from '../hooks/useActiveClusterJobs';
 import { AddNodeConfigurationSummary, AddNodeDeploymentSettings } from '../components/AddNodeDeploymentSettings';
 import { ExternalControllerReview } from '../components/ExternalControllerReview';
 import { newRequestKey } from '../utils/addNodeRequestKey';
-import { AddNodeControllerSummary, AddNodeRolePicker } from '../components/AddNodeRolePicker';
-import { ADD_NODE_ROLES, ADD_NODE_STEPS, observedControllerCount, type AddNodeRole } from '../utils/kafkaDeploymentRoles';
+import { AddNodeRolePicker } from '../components/AddNodeRolePicker';
+import { ADD_NODE_ROLES, ADD_NODE_STEPS, type AddNodeRole } from '../utils/kafkaDeploymentRoles';
 import './ClusterAddNode.css';
 
 type ExternalCluster = {
@@ -22,7 +23,7 @@ type ExternalHost = {
 };
 type Inventory = { cluster: ExternalCluster | null; hosts: ExternalHost[] };
 type ReadinessCheck = { code: string; name: string; status: string; expected: unknown; observed: unknown; remedy: string };
-type BrokerReview = { previewId: string; contextHash: string; expiresAt: string; planDigest: string; serviceName: string; configPath: string; executionEnabled: boolean; blockers: string[]; proposedPlan: { nodeId: number; kafkaClusterId: string; kafkaVersion: string; brokerRack: string } };
+type BrokerReview = { previewId: string; contextHash: string; expiresAt: string; planDigest: string; executionEnabled: boolean; blockers: string[]; proposedPlan: { nodeId: number; kafkaClusterId: string; kafkaVersion: string; brokerRack: string } };
 type Accepted = { operationId: string; jobId: string; state: string; inventoryPublished?: boolean; error?: string };
 type Readiness = { id: string; contextHash?: string; status: string; expiresAt: string; checks: ReadinessCheck[]; deploymentEnabled: false; controllerCommonPassed?: boolean };
 const initialSettings: DeploymentSettings = { installPath: '/opt/tantor/kafka', artifactsDirectory: '/opt/tantor/parcels', brokerPort: 9092, controllerPort: 9093, brokerDataPaths: ['/opt/tantor-broker-storage/data'], brokerMetadataPath: '', brokerLogPath: '/opt/tantor-broker-storage/logs', brokerHeapXmx: '1G', controllerDataPaths: ['/opt/tantor-controller-storage/data'], controllerMetadataPath: '/opt/tantor-controller-storage/metadata', controllerLogPath: '/opt/tantor-controller-storage/logs', controllerHeapXmx: '1G' };
@@ -104,7 +105,7 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
     const abort = new AbortController();
     const timer = window.setInterval(() => {
       void read<Readiness>(`${readinessUrl}/${encodeURIComponent(previewId)}`, abort.signal).then(value => {
-        if (!value?.id || !Array.isArray(value.checks) || !Number.isFinite(Date.parse(value.expiresAt)) || value.deploymentEnabled !== false) throw new Error('Invalid readiness refresh. Rerun checks.');
+        if (value?.id !== previewId || !Array.isArray(value.checks) || !Number.isFinite(Date.parse(value.expiresAt)) || value.deploymentEnabled !== false) throw new Error('Invalid readiness refresh. Rerun checks.');
         if (!abort.signal.aborted) setReadiness(value);
       }).catch(failure => { if (!abort.signal.aborted) { setReadiness(null); setReadinessError(failure instanceof Error ? failure.message : 'Readiness refresh failed.'); } });
     }, 5000);
@@ -143,9 +144,9 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
   const supportedMode = cluster?.kafkaMode?.toLowerCase() === 'kraft';
   const canNavigate = Boolean(canManage && cluster && supportedMode && host && !unavailable(host) && !activeJob);
   const freshPass = Boolean(readiness?.status === 'PASS' && Date.parse(readiness.expiresAt) > now && readiness.checks.length > 0 && readiness.checks.every(check => check.status === 'PASS') && !activeJob);
-  const liveControllerCount = readiness && ['PASS', 'BLOCKED'].includes(readiness.status) && Date.parse(readiness.expiresAt) > now
-    ? observedControllerCount(readiness.checks) : undefined;
   const commonFresh = freshPass || Boolean(readiness?.controllerCommonPassed && readiness.expiresAt && Date.parse(readiness.expiresAt) > now && ['PASS', 'BLOCKED'].includes(readiness.status) && !activeJob);
+  const readinessExpired = Boolean(readiness && (Date.parse(readiness.expiresAt) <= now || ['EXPIRED', 'STALE'].includes(readiness.status)));
+  const readinessRunning = checking || (readiness?.status === 'CHECKING' && !readinessExpired);
   useEffect(() => {
     if (role !== 'broker' || step !== 2 || !previewId || !freshPass || accepted) return;
     const abort = new AbortController();
@@ -224,30 +225,20 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                   </>}
                   {step === 2 && <>
                     <dl className="add-node-review">
-                      <dt>Target host</dt><dd>{host?.hostname || hostId}<small>{hostIp}</small></dd>
+                      <dt>Target host</dt><dd>{host?.hostname || hostId}</dd>
                       <dt>Process roles</dt><dd>{ADD_NODE_ROLES.find(option => option.id === role)?.label}</dd>
-                      <AddNodeControllerSummary role={role} liveCount={liveControllerCount} />
-                      <dt>Kafka version</dt><dd>{cluster.kafkaVersion || 'Not reported'}</dd>
-                      <dt>Kafka cluster ID</dt><dd><code>{cluster.clusterId || 'Not reported'}</code></dd>
+                      <dt>Cluster ID</dt><dd><code>{cluster.clusterId || 'Not reported'}</code></dd>
+                      <dt>Candidate IP</dt><dd>{hostIp}</dd>
+                      {artifactId.trim() && <><dt>Approved artifact ID</dt><dd>{artifactId}</dd></>}
                       <AddNodeConfigurationSummary value={settings} role={role} />
                     </dl>
-                    <button className="add-node-button" disabled={!canNavigate || checking || submitting || submissionUnknown || controllerAccepted || Boolean(accepted) || (readiness?.status === 'CHECKING' && Date.parse(readiness.expiresAt) > now)} onClick={() => void runChecks()}><ShieldCheck size={16} /> {checking || (readiness?.status === 'CHECKING' && Date.parse(readiness.expiresAt) > now) ? 'Running precheck…' : readiness || readinessError ? 'Run Precheck Again' : 'Run Precheck'}</button>
-                    {readinessError && <p role="alert" className="add-node-notice error">{readinessError}</p>}
-                    <p role="status">{readiness ? `Readiness: ${Date.parse(readiness.expiresAt) <= now ? 'EXPIRED' : readiness.status}.` : 'Precheck has not run.'}</p>
-                    {readiness && readiness.status !== 'CHECKING' && <details className="add-node-identity" open={!(role === 'controller' ? commonFresh : freshPass)}>
-                      <summary>Precheck results</summary>
-                      <div className="add-node-table-wrap"><table className="add-node-table">
-                        <thead><tr><th scope="col">Check</th><th scope="col">Status</th></tr></thead>
-                        <tbody>{readiness.checks.filter(check => check.code !== 'RACK' || check.status !== 'PASS').map(check => <tr key={check.code}>
-                          <th scope="row">{check.name}</th>
-                          <td><span className="add-node-badge">{Date.parse(readiness.expiresAt) <= now ? 'EXPIRED' : check.status}</span></td>
-                        </tr>)}</tbody>
-                      </table></div>
-                    </details>}
+                    <button className="add-node-button" disabled={!canNavigate || readinessRunning || submitting || submissionUnknown || controllerAccepted || Boolean(accepted)} onClick={() => void runChecks()}><ShieldCheck size={16} /> {readinessRunning ? 'Running precheck…' : readiness || readinessError ? 'Run Precheck Again' : 'Run Precheck'}</button>
+                    <AddNodePrecheckStatus running={readinessRunning} passed={role === 'controller' ? commonFresh : freshPass}
+                      expired={readinessExpired} error={readinessError} commonOnly={role !== 'broker'}
+                      checks={readiness?.checks.filter(check => role !== 'controller' || check.code === 'B09' || !check.code.startsWith('B'))} />
                     {role !== 'broker' && <ExternalControllerReview key={role} separateProcesses={role === 'separate'} clusterId={clusterId} commonPreviewId={previewId || ''} commonFresh={role === 'controller' ? commonFresh : freshPass} onLockChange={setControllerAccepted} settings={settings} />}
                   </>}
                   {step === 2 && role === 'broker' && <>
-                    {review && <dl className="add-node-review"><dt>Broker node ID</dt><dd>{review.proposedPlan.nodeId} · proposed; reserved on submission</dd><dt>Service</dt><dd>{review.serviceName}</dd><dt>Configuration</dt><dd>{review.configPath}</dd></dl>}
                     {review?.blockers.map(blocker => <p key={blocker} className="add-node-notice warning">{blocker}</p>)}{reviewError && <p role="alert" className="add-node-notice error">{reviewError}</p>}{accepted ? <p role="status">Broker operation {accepted.state}. <Link to={`/jobs/${encodeURIComponent(accepted.jobId)}`}>Track broker execution</Link>. {accepted.state === 'SUCCEEDED' ? <>Broker registration, stable health and inventory publication verified. <Link to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}>View cluster nodes</Link>.</> : <>Startup alone does not confirm a verified addition. {accepted.error && <span>{accepted.error}</span>}</>}</p> : submissionUnknown ? <button className="add-node-button" disabled={submitting} onClick={() => void confirmSubmission()}>Check submission status</button> : <button className="add-node-button primary" disabled={!freshPass || !review?.executionEnabled || Date.parse(review.expiresAt) <= now || submitting || review.contextHash !== readiness?.contextHash} onClick={() => void deployBroker()}>{submitting ? 'Submitting broker operation…' : 'Deploy broker'}</button>}</>}
                   {!canNavigate && step > 1 && <p className="add-node-notice warning" role="alert">This selection is no longer available. Return to host selection or refresh inventory.</p>}
                   <footer className="add-node-footer">{step === 1 ? <Link className="add-node-button" to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}><ArrowLeft size={16} /> Cancel</Link> : <button className="add-node-button" disabled={submitting || submissionUnknown || controllerAccepted || Boolean(accepted)} onClick={() => { invalidate(); setStep(1); }}><ArrowLeft size={16} /> Back</button>}
