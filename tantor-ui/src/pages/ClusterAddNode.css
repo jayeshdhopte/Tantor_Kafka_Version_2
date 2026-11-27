@@ -144,3 +144,5 @@
 @media (max-width: 640px) {
   .add-node-preview-row { grid-template-columns: 1fr; }
 }
+
+.add-node-config-action { display: flex; justify-content: flex-end; margin-top: 16px; }

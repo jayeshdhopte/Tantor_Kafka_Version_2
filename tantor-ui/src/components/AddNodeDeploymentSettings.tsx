@@ -49,10 +49,6 @@ export function AddNodeDeploymentSettings({
   return <fieldset disabled={disabled} className="add-node-deployment-settings">
     <div className="add-node-settings-heading">
       <h3>Deployment Paths</h3>
-      <button type="button" className="add-node-button" disabled={!hostName}
-        onClick={() => { setConfigError(''); setTab(selectedProcesses(role)[0]); setDraft({ settings: value, address: candidateAddress?.value ?? hostAddress ?? '' }); }}>
-        <FileText size={16} /> Config
-      </button>
     </div>
     <div className="add-node-fields">
       <label>Install Directory<input value={value.installPath} onChange={event => onChange({ ...value, installPath: event.target.value })} /></label>
@@ -72,6 +68,12 @@ export function AddNodeDeploymentSettings({
       </fieldset>;
     })}
     {children && <details className="add-node-identity"><summary>Artifact options</summary><div className="add-node-fields">{children}</div></details>}
+    <div className="add-node-config-action">
+      <button type="button" className="cd-secondary-btn compact" disabled={!hostName}
+        onClick={() => { setConfigError(''); setTab(selectedProcesses(role)[0]); setDraft({ settings: value, address: candidateAddress?.value ?? hostAddress ?? '' }); }}>
+        <FileText size={16} /> Config
+      </button>
+    </div>
     {draft && <dialog aria-label="Kafka configuration" className="cd-config-modal add-node-service-config" ref={dialog} onCancel={() => setDraft(null)}>
       <form onSubmit={event => {
         event.preventDefault();

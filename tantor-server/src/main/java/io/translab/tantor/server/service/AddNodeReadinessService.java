@@ -113,6 +113,8 @@ public class AddNodeReadinessService {
         request.put("limitNofile", deployment.getLimitNofile());
         request.put("minAvailableMemoryMb", policy.getMinAvailableMemoryMb());
         request.put("minDiskGb", policy.getMinDiskGb());
+        request.put("minDiskWriteMiBps", policy.getMinDiskWriteMiBps());
+        request.put("minBrokerNetworkMiBps", policy.getMinBrokerNetworkMiBps());
         request.put("minInodes", policy.getMinInodes());
         request.put("allowedJavaMajors", policy.getAllowedJavaMajors());
         if(settings!=null){
@@ -128,7 +130,7 @@ public class AddNodeReadinessService {
             request.put("artifactId", artifactId);
             request.put("artifactChecksum", artifactHash);
             var parcel = parcels.findFirstByHostIdAndArtifactIdOrderByCreatedAtDescIdDesc(hostId, UUID.fromString(artifactId));
-            request.put("parcelDir", settings!=null&&settings.artifactsDirectory()!=null?settings.artifactsDirectory():parcel.map(HostParcel::getParcelDir).orElse(""));
+            request.put("parcelDir", settings!=null&&settings.artifactsDirectory()!=null?settings.artifactsDirectory():parcel.map(HostParcel::getParcelDir).orElse(AddNodePackageStaging.DEFAULT_PARCEL_DIR));
         } catch (Exception e) {
             request.put("artifactId", ""); request.put("artifactChecksum", ""); request.put("parcelDir", "");
             checks.add(new Check("ARTIFACT_CATALOG", "Approved artifact catalog", "COMMON", "UNKNOWN", "One approved matching artifact and SHA-256", "Unavailable or ambiguous",
@@ -174,7 +176,8 @@ public class AddNodeReadinessService {
             Task peerTask = new Task(); peerTask.setHostId(probe.get("hostId")); peerTask.setClusterId(clusterId);
             peerTask.setCommand("PROBE_ADD_NODE"); peerTask.setStatus("PENDING");
             peerTask.setParameters(json(Map.of("readiness_request", json(Map.of("hostId", probe.get("hostId"), "targetIp", Objects.toString(host.getHostIp(), ""),
-                    "targetPort", brokerPort, "token", probe.get("token"), "expiresAt", request.get("expiresAt"))))));
+                    "targetPort", brokerPort, "token", probe.get("token"), "expiresAt", request.get("expiresAt"),
+                    "measureThroughput", policy.getMinBrokerNetworkMiBps()>0 && Arrays.asList(probe.get("roles").split(",")).contains("BROKER"))))));
             tasks.save(peerTask);
         }
         audit.record("PREREQUISITE", "ADD_NODE_READINESS_REQUESTED", "HOST", hostId, clusterId, "REQUESTED", null, null, null,
@@ -189,6 +192,53 @@ public class AddNodeReadinessService {
         Task task = tasks.findById(previewId).filter(t -> COMMAND.equals(t.getCommand()) && clusterId.equals(t.getClusterId()))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Readiness preview not found for this cluster."));
         return response(task, requireCluster(clusterId), requireHost(task.getHostId()), true, ownerJob);
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public AddNodePackageStaging.Status stagePackage(UUID clusterId, UUID previewId) {
+        var previewTask = tasks.findById(previewId)
+                .filter(task -> COMMAND.equals(task.getCommand()) && clusterId.equals(task.getClusterId()))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Readiness preview not found."));
+        var host = hosts.lockForPackageStaging(previewTask.getHostId()).orElseThrow(() -> AddNodePackageStaging.conflict("Candidate no longer exists."));
+        if (host.getAgentVersion() == null || !host.getAgentVersion().endsWith(".stage.1"))
+            throw AddNodePackageStaging.conflict("Update the internal agent on this host to a build that supports Kafka package staging.");
+        for (String state : List.of("PENDING", "IN_PROGRESS")) {
+            for (Task existing : tasks.findByHostIdAndStatusOrderByCreatedAtAsc(host.getId(), state)) {
+                if (AddNodePackageStaging.INTERNAL_COMMAND.equals(existing.getCommand())
+                        && clusterId.equals(existing.getClusterId())
+                        && previewId.toString().equals(taskParameters(existing).path("previewId").asText())) {
+                    return packageStageStatus(clusterId, existing.getId());
+                }
+            }
+        }
+        var preview = get(clusterId, previewId);
+        AddNodePackageStaging.requireCandidate(preview.status(), preview.checks());
+        var plan = mapper.valueToTree(preview.brokerPlan());
+        var artifact = catalog.resolve(plan.path("kafkaVersion").asText(), plan.path("artifactId").asText());
+        if (!artifact.checksum().equals(plan.path("artifactChecksum").asText()))
+            throw AddNodePackageStaging.conflict("The approved artifact changed. Run precheck again.");
+        var request = AddNodePackageStaging.request(host.getId(), artifact, plan.path("parcelDir").asText(),
+                plan.hasNonNull("deploymentSettings") ? mapper.convertValue(plan.path("deploymentSettings"), AddNodeDeploymentSettings.class) : null);
+        var task = new Task();
+        task.setHostId(host.getId());
+        task.setClusterId(clusterId);
+        task.setCommand(AddNodePackageStaging.INTERNAL_COMMAND);
+        task.setStatus("PENDING");
+        task.setParameters(json(Map.of("previewId", previewId.toString(), "stage_request", json(request), "deadline", request.expiresAt().toString())));
+        task = tasks.saveAndFlush(task);
+        return AddNodePackageStaging.status(task.getId(), task.getStatus(), request.expiresAt(), null);
+    }
+
+    public AddNodePackageStaging.Status packageStageStatus(UUID clusterId, UUID taskId) {
+        var task = tasks.findById(taskId)
+                .filter(value -> AddNodePackageStaging.INTERNAL_COMMAND.equals(value.getCommand()) && clusterId.equals(value.getClusterId()))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Package staging task not found."));
+        return AddNodePackageStaging.status(task.getId(), task.getStatus(), Instant.parse(taskParameters(task).path("deadline").asText()), task.getErrorMsg());
+    }
+
+    private JsonNode taskParameters(Task task) {
+        try { return mapper.readTree(task.getParameters()); }
+        catch (java.io.IOException error) { throw AddNodePackageStaging.conflict("Stored package staging request is unreadable."); }
     }
 
     private Preview response(Task task, Cluster cluster, Host host, boolean validateCurrent, UUID ownerJob) {
@@ -212,6 +262,9 @@ public class AddNodeReadinessService {
                                 || check.expected() == null || check.observed() == null || !"AGENT".equals(check.source())
                                 || check.observedAt() == null || check.observedAt().isBefore(started.minusSeconds(5)) || check.observedAt().isAfter(Instant.now().plusSeconds(5)))
                             throw new IllegalStateException("Invalid inspection evidence");
+                        if ("B03".equals(check.code()) && "PASS".equals(check.status())
+                                && !BrokerCapacityEvidence.meets(row.path("observed"), policy.getMinDiskWriteMiBps(), policy.getMinBrokerNetworkMiBps()))
+                            throw new IllegalStateException("Broker capacity evidence is missing.");
                         checks.add(check);
                     }
                     if (!seen.equals(AGENT_CODES)) throw new IllegalStateException("Incomplete inspection evidence");

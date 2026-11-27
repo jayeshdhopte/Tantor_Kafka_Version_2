@@ -2,6 +2,7 @@ package readiness
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,8 @@ import (
 	"io.translab/tantor-agent/internal/taskvalidate"
 )
 
+const probeSampleBytes = 1 << 20
+
 type PeerProbe struct {
 	HostID   string `json:"hostId"`
 	SourceIP string `json:"sourceIp"`
@@ -20,26 +23,29 @@ type PeerProbe struct {
 	Token    string `json:"token"`
 }
 type ProbeRequest struct {
-	HostID     string    `json:"hostId"`
-	TargetIP   string    `json:"targetIp"`
-	TargetPort string    `json:"targetPort"`
-	Token      string    `json:"token"`
-	ExpiresAt  time.Time `json:"expiresAt"`
+	HostID            string    `json:"hostId"`
+	TargetIP          string    `json:"targetIp"`
+	TargetPort        string    `json:"targetPort"`
+	Token             string    `json:"token"`
+	ExpiresAt         time.Time `json:"expiresAt"`
+	MeasureThroughput bool      `json:"measureThroughput,omitempty"`
 }
 type probeSession struct {
 	listener net.Listener
 	mu       sync.Mutex
 	received map[string]bool
 	expected map[string]PeerProbe
+	rates    map[string]float64
+	measure  bool
 }
 
-// This listener proves a route only. It never impersonates a Kafka protocol endpoint.
-func listenProbe(ctx context.Context, address string, probes []PeerProbe) (*probeSession, error) {
+// Prove routes and optionally sample throughput using authenticated, bounded traffic.
+func listenProbe(ctx context.Context, address string, probes []PeerProbe, measure ...bool) (*probeSession, error) {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return nil, err
 	}
-	s := &probeSession{listener: listener, received: map[string]bool{}, expected: map[string]PeerProbe{}}
+	s := &probeSession{listener: listener, received: map[string]bool{}, expected: map[string]PeerProbe{}, rates: map[string]float64{}, measure: len(measure) != 0 && measure[0]}
 	for _, probe := range probes {
 		s.expected[probe.Token] = probe
 	}
@@ -54,19 +60,15 @@ func listenProbe(ctx context.Context, address string, probes []PeerProbe) (*prob
 			_ = conn.SetDeadline(time.Now().Add(time.Second))
 			_, _ = conn.Write([]byte("TANTOR-READINESS/1\n"))
 			var message struct {
-				Token string `json:"token"`
+				Token  string `json:"token"`
+				Sample bool   `json:"sample"`
 			}
 			if json.NewDecoder(io.LimitReader(conn, 256)).Decode(&message) == nil {
-				s.mu.Lock()
 				expected, ok := s.expected[message.Token]
 				remote, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
 				ok = ok && net.ParseIP(remote).Equal(net.ParseIP(expected.SourceIP))
 				if ok {
-					s.received[message.Token] = true
-				}
-				s.mu.Unlock()
-				if ok {
-					_, _ = conn.Write([]byte("READY\n"))
+					s.reply(conn, message.Token, message.Sample)
 				}
 			}
 			_ = conn.Close()
@@ -74,6 +76,54 @@ func listenProbe(ctx context.Context, address string, probes []PeerProbe) (*prob
 	}()
 	return s, nil
 }
+func (s *probeSession) reply(conn net.Conn, token string, sample bool) {
+	s.mu.Lock()
+	received := s.received[token]
+	s.mu.Unlock()
+	var rate float64
+	if s.measure && sample && !received {
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := io.WriteString(conn, "SAMPLE\n"); err != nil {
+			return
+		}
+		start := time.Now()
+		if _, err := io.CopyN(io.Discard, conn, probeSampleBytes); err != nil {
+			return
+		}
+		rate = 1 / time.Since(start).Seconds()
+	}
+	s.mu.Lock()
+	s.received[token] = true
+	if rate > 0 {
+		s.rates[token] = rate
+	}
+	s.mu.Unlock()
+	_, _ = io.WriteString(conn, "READY\n")
+}
+
+// Require one sample for every expected broker peer, taking the slowest path.
+func (s *probeSession) brokerThroughput() (float64, bool) {
+	if s == nil {
+		return 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var min float64
+	for token, peer := range s.expected {
+		if !strings.Contains(","+peer.Roles+",", ",BROKER,") {
+			continue
+		}
+		rate := s.rates[token]
+		if rate <= 0 {
+			return 0, false
+		}
+		if min == 0 || rate < min {
+			min = rate
+		}
+	}
+	return min, min > 0
+}
+
 func (s *probeSession) count(role string) int {
 	if s == nil {
 		return 0
@@ -130,6 +180,13 @@ func Probe(ctx context.Context, raw, hostID string) error {
 	}
 	ctx, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
+	var sample []byte
+	if r.MeasureThroughput {
+		sample = make([]byte, probeSampleBytes)
+		if _, err := rand.Read(sample); err != nil {
+			return fmt.Errorf("cannot initialize throughput sample: %w", err)
+		}
+	}
 	for {
 		conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(r.TargetIP, r.TargetPort))
 		if err == nil {
@@ -145,15 +202,10 @@ func Probe(ctx context.Context, raw, hostID string) error {
 				}
 				continue
 			}
-			if json.NewEncoder(conn).Encode(map[string]string{"token": r.Token}) == nil {
-				var response [6]byte
-				n, _ := io.ReadFull(conn, response[:])
-				_ = conn.Close()
-				if string(response[:n]) == "READY\n" {
-					return nil
-				}
-			} else {
-				_ = conn.Close()
+			err = exchangeProbe(conn, r.Token, sample)
+			_ = conn.Close()
+			if err == nil {
+				return nil
 			}
 		}
 		select {
@@ -162,4 +214,33 @@ func Probe(ctx context.Context, raw, hostID string) error {
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+}
+
+func exchangeProbe(conn net.Conn, token string, sample []byte) error {
+	if err := json.NewEncoder(conn).Encode(struct {
+		Token  string `json:"token"`
+		Sample bool   `json:"sample,omitempty"`
+	}{token, sample != nil}); err != nil {
+		return err
+	}
+	var response [6]byte
+	if _, err := io.ReadFull(conn, response[:]); err != nil {
+		return err
+	}
+	if string(response[:]) == "SAMPLE" && sample != nil {
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := io.ReadFull(conn, make([]byte, 1)); err != nil {
+			return err
+		}
+		if _, err := conn.Write(sample); err != nil {
+			return err
+		}
+		if _, err := io.ReadFull(conn, response[:]); err != nil {
+			return err
+		}
+	}
+	if string(response[:]) != "READY\n" {
+		return fmt.Errorf("unexpected peer probe response")
+	}
+	return nil
 }

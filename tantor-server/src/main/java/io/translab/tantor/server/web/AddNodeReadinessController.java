@@ -37,6 +37,18 @@ public class AddNodeReadinessController {
         if (!permissions.canAccess(auth, RoleAuthenticationUtil.ADD_NODE)) return ResponseEntity.status(403).build();
         return ResponseEntity.ok(service.get(clusterId, previewId));
     }
+    @PostMapping("/{previewId}/stage-package")
+    public ResponseEntity<?> stage(@RequestHeader(value="Authorization", required=false) String auth,
+                                   @PathVariable UUID clusterId, @PathVariable UUID previewId) {
+        if (!permissions.canAccess(auth, RoleAuthenticationUtil.ADD_NODE)) return ResponseEntity.status(403).build();
+        return ResponseEntity.accepted().body(service.stagePackage(clusterId, previewId));
+    }
+    @GetMapping("/package-stage/{taskId}")
+    public ResponseEntity<?> stageStatus(@RequestHeader(value="Authorization", required=false) String auth,
+                                         @PathVariable UUID clusterId, @PathVariable UUID taskId) {
+        if (!permissions.canAccess(auth, RoleAuthenticationUtil.ADD_NODE)) return ResponseEntity.status(403).build();
+        return ResponseEntity.ok(service.packageStageStatus(clusterId, taskId));
+    }
     @GetMapping("/{previewId}/broker-plan")
     public ResponseEntity<?> plan(@RequestHeader(value="Authorization", required=false) String auth,
                                  @PathVariable UUID clusterId, @PathVariable UUID previewId) {

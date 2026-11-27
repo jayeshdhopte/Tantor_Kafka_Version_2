@@ -106,6 +106,11 @@ func (e *Engine) Execute(ctx context.Context, t *api.Task) (*api.TaskResult, err
 			return e.fail(t, err.Error()), nil
 		}
 		return &api.TaskResult{TaskID: t.TaskID, HostID: e.cfg.Agent.HostID, Status: "SUCCESS", LogOutput: "Nonce-bound readiness route probe completed; no service changes"}, nil
+	case readiness.StagePackageCommand:
+		if err := readiness.StagePackage(ctx, t.Parameters["stage_request"], e.cfg.Agent.HostID, e.client.DownloadArtifactByID); err != nil {
+			return e.fail(t, err.Error()), nil
+		}
+		return &api.TaskResult{TaskID: t.TaskID, HostID: e.cfg.Agent.HostID, Status: "SUCCESS", LogOutput: "Approved Kafka package staged and verified"}, nil
 	case "INSPECT_ADD_NODE":
 		request, err := readiness.Validate(t.Parameters["readiness_request"], e.cfg.Agent.HostID)
 		if err != nil {

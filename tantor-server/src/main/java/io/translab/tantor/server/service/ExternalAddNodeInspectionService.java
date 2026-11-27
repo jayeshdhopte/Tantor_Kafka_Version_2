@@ -349,7 +349,7 @@ public class ExternalAddNodeInspectionService {
         || r.agentId() == null
         || !r.agentId().matches("[A-Za-z0-9_.:-]{1,255}")
         || r.agentVersion() == null
-        || r.agentVersion().length() > 128
+        || r.agentVersion().length() > 255
         || !r.agentVersion().matches("3\\.4\\.0-[A-Za-z0-9_.-]*-an\\.[1-9][0-9]*")
         || r.observedAt() == null
         || r.observedAt().isBefore(Instant.now().minusSeconds(120))

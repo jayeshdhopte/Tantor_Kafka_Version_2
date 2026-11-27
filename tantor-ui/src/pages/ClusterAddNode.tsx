@@ -1,6 +1,7 @@
+import { AddNodePackageStage } from '../components/AddNodePackageStage';
 import { AddNodePreview } from '../components/AddNodePreview';
 import { AddNodePrecheckStatus } from '../components/AddNodePrecheckStatus';
-import { addNodeSettingsRequest, type DeploymentSettings } from '../utils/addNodeDeploymentSettings';
+import { packageStageAvailable, addNodeSettingsRequest, type DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { AgentConnectivityModal } from '../components/AgentConnectivityModal';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
@@ -90,6 +91,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
   const [enrolling, setEnrolling] = useState(false);
   const [deploymentSettings, setDeploymentSettings] = useState<DeploymentSettings | null>(null);
   const [step, setStep] = useState(1);
+  const [stagingPackage, setStagingPackage] = useState(false);
   const [previewRevision, setPreviewRevision] = useState(0);
   const [acknowledgedControllerCount, setAcknowledgedControllerCount] = useState<number>();
   const [role, setRole] = useState<AddNodeRole>('broker');
@@ -125,6 +127,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
     setInventory(null);
     setError('');
     setHostId('');
+    setStagingPackage(false);
     setRole('broker');
     setStep(1);
     setPreviewRevision(value => value + 1);
@@ -235,10 +238,15 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                   </div>}
                   <section className="cd-panel add-node-prerequisites" aria-label="Prerequisites">
                   <div className="cd-panel-title"><h2>Prerequisites</h2>
-                  <button className="cd-prereqs-check-btn" disabled={!canPrecheck || readiness.running} onClick={runPrecheck}><ShieldCheck size={16} /> {readiness.preview || readiness.error ? 'Run Precheck Again' : 'Run Precheck'}</button></div>
+                  <button className="cd-prereqs-check-btn" disabled={!canPrecheck || readiness.running || stagingPackage} onClick={runPrecheck}><ShieldCheck size={16} /> {readiness.preview || readiness.error ? 'Run Precheck Again' : 'Run Precheck'}</button></div>
                   <AddNodePrecheckStatus running={readiness.running} passed={precheckPassed}
                     expired={readiness.expired || ['EXPIRED', 'STALE'].includes(readiness.preview?.status ?? '')} error={readiness.error}
                     checks={readiness.preview?.checks.filter(check => role !== 'controller' || check.phase === 'COMMON')} commonOnly={role !== 'broker'} />
+                  {readiness.preview && <AddNodePackageStage key={readiness.preview.previewId}
+                    base={`/api/v1/ui/clusters/${encodeURIComponent(clusterId)}/add-node/previews`}
+                    previewId={readiness.preview.previewId}
+                    eligible={!readiness.expired && packageStageAvailable(readiness.preview.status, readiness.preview.checks)}
+                    disabled={!canPrecheck || readiness.running} onReady={runPrecheck} onBusy={setStagingPackage} />}
                   {canPrecheck && precheckPassed && role === 'separate' && <SeparateProcessAdditionPlanReview clusterId={clusterId} hostId={hostId} brokerRack={String(readiness.preview?.brokerPlan.brokerRack || '')} commonPreview={readiness.preview} acknowledgedControllerCount={acknowledgedControllerCount} />}
                   {canPrecheck && precheckPassed && role === 'controller' && <ControllerAdditionPlanReview clusterId={clusterId} hostId={hostId} commonPreview={readiness.preview} acknowledgedControllerCount={acknowledgedControllerCount} />}
                   {canPrecheck && role === 'broker' && precheckPassed && readiness.preview && <BrokerAdditionPlanReview key={readiness.preview.previewId} clusterId={clusterId} preview={readiness.preview} acknowledgedControllerCount={acknowledgedControllerCount} />}
@@ -249,7 +257,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                 {!canPreview && step > 1 && <div className="add-node-notice warning" role="alert">This selection is no longer available. Return to host selection or refresh inventory.</div>}
                 <footer className="add-node-footer">
                   {step === 1 ? <Link className="add-node-button" to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}><ArrowLeft size={16} /> Cancel</Link>
-                    : <button className="add-node-button" onClick={() => { setStep(1); setPreviewRevision(value => value + 1); setAcknowledgedControllerCount(undefined); }}><ArrowLeft size={16} /> Back</button>}
+                    : <button className="add-node-button" onClick={() => { setStagingPackage(false); setStep(1); setPreviewRevision(value => value + 1); setAcknowledgedControllerCount(undefined); }}><ArrowLeft size={16} /> Back</button>}
                   {step === 1 && <button className="cd-primary-btn" disabled={!canPreview} onClick={() => setStep(2)}>Preview <ArrowRight size={16} /></button>}
                 </footer>
               </section>

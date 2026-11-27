@@ -36,6 +36,20 @@ public class ExternalAddNodeReadinessController {
     return ResponseEntity.ok(service.get(clusterId, id));
   }
 
+  @PostMapping("/api/v1/ui/external-clusters/{clusterId}/add-node/readiness/{id}/stage-package")
+  public ResponseEntity<?> stage(@RequestHeader(value = "Authorization", required = false) String auth,
+      @PathVariable UUID clusterId, @PathVariable UUID id) {
+    if (!allowed(auth)) return ResponseEntity.status(403).build();
+    return ResponseEntity.accepted().body(service.stagePackage(clusterId, id));
+  }
+
+  @GetMapping("/api/v1/ui/external-clusters/{clusterId}/add-node/readiness/package-stage/{taskId}")
+  public ResponseEntity<?> stageStatus(@RequestHeader(value = "Authorization", required = false) String auth,
+      @PathVariable UUID clusterId, @PathVariable UUID taskId) {
+    if (!allowed(auth)) return ResponseEntity.status(403).build();
+    return ResponseEntity.ok(service.packageStageStatus(clusterId, taskId));
+  }
+
   @PostMapping("/api/v1/ui/external-clusters/discovery/add-node-tasks/{agentId}/claim")
   public ResponseEntity<?> claim(
       @RequestHeader(value = "Authorization", required = false) String auth,

@@ -23,7 +23,7 @@ type externalReadinessTask struct {
 }
 
 // This transport is separate from managed Kafka tasks: an unassigned host must
-// never be linked to a cluster just to inspect it. Only INSPECT/PROBE are allowed.
+// never be linked to a cluster just to inspect it. Staging is a distinct operator action.
 func pollAddNodeReadiness(ctx context.Context, client *APIClient, cfg RuntimeConfig) error {
 	if err := validateAddNodeInspectionMode(cfg, os.Geteuid(), runtime.GOOS); err != nil {
 		return err
@@ -39,14 +39,31 @@ func pollAddNodeReadiness(ctx context.Context, client *APIClient, cfg RuntimeCon
 	if task.ID == "" {
 		return nil
 	}
-	taskCtx, cancel := context.WithTimeout(ctx, 65*time.Second)
+	timeout := 65 * time.Second
+	if task.Command == "STAGE_PACKAGE" {
+		timeout = 10 * time.Minute
+	}
+	taskCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	report, err := addnodereadiness.Run(taskCtx, task.Command, string(task.Parameters), cfg.HostID)
+	var report json.RawMessage
+	var err error
+	if task.Command == "STAGE_PACKAGE" {
+		err = addnodereadiness.StagePackage(taskCtx, string(task.Parameters), cfg.HostID, func(id, destination string) (string, error) {
+			return (serviceDownloader{client: client, ctx: taskCtx}).DownloadArtifact(client.endpoint("/api/v1/artifacts/"+id+"/download"), destination)
+		})
+	} else {
+		report, err = addnodereadiness.Run(taskCtx, task.Command, string(task.Parameters), cfg.HostID)
+	}
 	result := map[string]any{"claimToken": task.ClaimToken, "status": "SUCCESS", "report": report}
 	if err != nil {
 		result["status"] = "FAILED"
 		result["report"] = nil
-		result["message"] = "Read-only inspection failed; verify the candidate profile and agent permissions."
+		if task.Command == "STAGE_PACKAGE" {
+			result["message"] = "Kafka package staging failed. Verify the approved artifact, candidate cache and agent logs."
+			slog.Warn("Kafka package staging failed", "error", err)
+		} else {
+			result["message"] = "Read-only inspection failed; verify the candidate profile and agent permissions."
+		}
 	}
 	// Retry only result delivery, never repeat a completed inspection on a lost response.
 	for attempt := 0; attempt < 3; attempt++ {

@@ -212,3 +212,40 @@ func TestInstalledPayloadVerificationRejectsTamperingAndExtras(t *testing.T) {
 		t.Fatal("tampered installed bytes accepted")
 	}
 }
+
+func TestPeerProbeRecordsThroughputWithMatchingNonce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	token := "12345678-1234-1234-1234-123456789012"
+	session, err := listenProbe(ctx, "127.0.0.1:0", []PeerProbe{{HostID: "broker", SourceIP: "127.0.0.1", Roles: "BROKER", Token: token}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := session.listener.Addr().(*net.TCPAddr)
+	if _, measured := session.brokerThroughput(); measured {
+		t.Fatal("incomplete evidence accepted before sampling")
+	}
+	raw, err := json.Marshal(ProbeRequest{HostID: "broker", TargetIP: "127.0.0.1", TargetPort: fmt.Sprint(address.Port),
+		Token: token, ExpiresAt: time.Now().Add(3 * time.Second), MeasureThroughput: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Probe(ctx, string(raw), "broker"); err != nil {
+		t.Fatal(err)
+	}
+	if rate, measured := session.brokerThroughput(); !measured || rate <= 0 {
+		t.Fatalf("missing or invalid broker sample: %v", rate)
+	}
+}
+
+func TestDiskSampleCleansUpScratchFile(t *testing.T) {
+	directory := t.TempDir()
+	rate, err := sampleDevice(context.Background(), directory, make([]byte, 1024*1024))
+	if err != nil || rate <= 0 {
+		t.Fatalf("disk probe did not record a usable sample: %v, %v", rate, err)
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("disk sample left scratch files: %v, %v", entries, err)
+	}
+}

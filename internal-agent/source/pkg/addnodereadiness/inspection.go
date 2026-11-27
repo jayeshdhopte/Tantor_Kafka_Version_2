@@ -32,3 +32,8 @@ func Run(ctx context.Context, command, raw, hostID string) (json.RawMessage, err
 		return nil, fmt.Errorf("unsupported read-only inspection command")
 	}
 }
+
+// StagePackage prepares an approved artifact in the candidate cache.
+func StagePackage(ctx context.Context, raw, hostID string, download func(string, string) (string, error)) error {
+	return readiness.StagePackage(ctx, raw, hostID, download)
+}

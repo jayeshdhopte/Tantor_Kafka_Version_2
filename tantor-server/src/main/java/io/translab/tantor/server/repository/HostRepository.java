@@ -8,5 +8,9 @@ import java.util.Optional;
 
 @Repository
 public interface HostRepository extends JpaRepository<Host, String> {
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("select h from Host h where h.id = :hostId")
+    Optional<Host> lockForPackageStaging(@org.springframework.data.repository.query.Param("hostId") String hostId);
+
     Optional<Host> findFirstByHostnameAndAgentVersion(String hostname, String agentVersion);
 }

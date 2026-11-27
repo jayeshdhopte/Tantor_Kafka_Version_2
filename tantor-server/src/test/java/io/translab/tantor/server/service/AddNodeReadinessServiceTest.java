@@ -67,6 +67,31 @@ class AddNodeReadinessServiceTest {
         assertThat(saved.getCommand()).isEqualTo("INSPECT_ADD_NODE");
         verify(clusters, never()).save(any()); verify(hosts, never()).save(any()); verify(assignments, never()).save(any());
     }
+    @Test void packageStagingOnlyDispatchesAfterExplicitRequestWithApprovedIdentity() throws Exception {
+        host.setAgentVersion("1.0.0-prod.17-addnode.12.stage.1");
+        when(hosts.lockForPackageStaging(host.getId())).thenReturn(Optional.of(host));
+        var preview = service.start(id, host.getId());
+        complete();
+        var report = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(saved.getLogOutput());
+        for (var check : report.path("checks")) {
+            if ("C14".equals(check.path("code").asText()))
+                ((com.fasterxml.jackson.databind.node.ObjectNode) check).put("status", "FAIL");
+        }
+        saved.setLogOutput(mapper.writeValueAsString(report));
+        assertThat(saved.getCommand()).isEqualTo(AddNodeReadinessService.COMMAND);
+        var staging = service.stagePackage(id, preview.previewId());
+        assertThat(staging.status()).isEqualTo("PENDING");
+        assertThat(saved.getCommand()).isEqualTo(AddNodePackageStaging.INTERNAL_COMMAND);
+        var parameters = mapper.readTree(saved.getParameters());
+        var request = mapper.readTree(parameters.path("stage_request").asText());
+        assertThat(request.path("artifactId").asText()).isEqualTo(artifactId);
+        assertThat(request.path("checksum").asText()).isEqualTo("a".repeat(64));
+        assertThat(request.path("parcelDir").asText()).isEqualTo(AddNodePackageStaging.DEFAULT_PARCEL_DIR);
+        assertThat(service.packageStageStatus(id, staging.id()).status()).isEqualTo("PENDING");
+        assertThatThrownBy(() -> service.packageStageStatus(UUID.randomUUID(), staging.id()))
+                .isInstanceOf(ResponseStatusException.class);
+        verify(assignments, never()).save(any());
+    }
     @Test void fullCorrelatedEvidencePassesAndUnknownEvidenceBlocks() throws Exception {
         service.start(id,"candidate"); complete();
         assertThat(service.get(id,saved.getId()).status()).isEqualTo("PASS");

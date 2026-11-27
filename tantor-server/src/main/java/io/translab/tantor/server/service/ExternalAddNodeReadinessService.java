@@ -1,6 +1,7 @@
 package io.translab.tantor.server.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.translab.tantor.server.config.*;
 import io.translab.tantor.server.domain.*;
@@ -355,6 +356,8 @@ public class ExternalAddNodeReadinessService {
       payload.put("limitNofile", 100000);
       payload.put("minAvailableMemoryMb", policy.getMinAvailableMemoryMb());
       payload.put("minDiskGb", policy.getMinDiskGb());
+      payload.put("minDiskWriteMiBps", policy.getMinDiskWriteMiBps());
+      payload.put("minBrokerNetworkMiBps", policy.getMinBrokerNetworkMiBps());
       payload.put("minInodes", policy.getMinInodes());
       payload.put("allowedJavaMajors", policy.getAllowedJavaMajors());
       var peers = new ArrayList<Map<String, Object>>();
@@ -411,6 +414,8 @@ public class ExternalAddNodeReadinessService {
                 String.valueOf(request.brokerPort()),
                 "token",
                 token,
+                "measureThroughput",
+                policy.getMinBrokerNetworkMiBps() > 0 && entry.getValue().contains("broker"),
                 "expiresAt",
                 expires.toString()),
             expires);
@@ -450,7 +455,7 @@ public class ExternalAddNodeReadinessService {
       var tasks =
           jdbc.queryForList(
               "select agent_id,command,status,result from kf_external_add_node_tasks where"
-                  + " preview_id=?",
+                  + " preview_id=? and command in ('INSPECT','PROBE')",
               id);
       boolean pending =
           tasks.stream().anyMatch(t -> Set.of("PENDING", "RUNNING").contains(t.get("status")));
@@ -536,6 +541,59 @@ public class ExternalAddNodeReadinessService {
   }
 
   @Transactional
+  public AddNodePackageStaging.Status stagePackage(UUID clusterId, UUID previewId) {
+    var rows = jdbc.queryForList("select * from kf_external_add_node_previews where id=? and cluster_id=?", previewId, clusterId);
+    if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Readiness preview not found.");
+    var request = parse(rows.getFirst().get("request"), Request.class);
+    jdbc.queryForObject("select id from kf_discovery_agents where id=? for update", String.class, request.agentId());
+    var candidate = agent(request.agentId());
+    requireAgent(candidate);
+    guardAgent(candidate);
+    if (!candidate.getVersion().contains(".stage.1."))
+      throw conflict("Update the external candidate agent to a build that supports Kafka package staging.");
+    var existing = jdbc.queryForList("""
+      select t.id,t.preview_id from kf_external_add_node_tasks t
+      where t.agent_id=? and t.command='STAGE_PACKAGE' and t.status in ('PENDING','RUNNING') and deadline>now()
+      """, request.agentId());
+    if (!existing.isEmpty()) {
+      if (previewId.equals(existing.getFirst().get("preview_id")))
+        return packageStageStatus(clusterId, (UUID) existing.getFirst().get("id"));
+      throw conflict("Kafka package staging is already active for this host.");
+    }
+    var preview = get(clusterId, previewId);
+    AddNodePackageStaging.requireCandidate(preview.status(), preview.checks());
+    if (preview.checks().stream().anyMatch(c -> Set.of("HOST", "ADDRESS", "FRESH", "CONFLICT").contains(c.code()) && !"PASS".equals(c.status())))
+      throw conflict("Verify the candidate is still unassigned and has no conflicting operations.");
+    var cluster = cluster(clusterId);
+    var observedArtifact = preview.checks().stream().filter(c -> c.code().equals("ARTIFACT") && c.status().equals("PASS"))
+        .findFirst().map(c -> mapper.<JsonNode>valueToTree(c.observed()))
+        .orElseThrow(() -> conflict("The precheck does not identify an approved Kafka package."));
+    var artifact = artifacts.resolve(cluster.getKafkaVersion(), observedArtifact.path("id").asText());
+    if (!artifact.checksum().equals(observedArtifact.path("sha256").asText()))
+      throw conflict("The approved Kafka package changed. Run precheck again.");
+    var stage = AddNodePackageStaging.request(request.agentId(), artifact, request.parcelDir(), request.deploymentSettings());
+    UUID id = UUID.randomUUID();
+    jdbc.update("""
+      insert into kf_external_add_node_tasks(id,preview_id,agent_id,command,parameters,deadline)
+      values(?,?,?,'STAGE_PACKAGE',?,?)
+      """, id, previewId, request.agentId(), json(stage), Timestamp.from(stage.expiresAt()));
+    return AddNodePackageStaging.status(id, "PENDING", stage.expiresAt(), null);
+  }
+
+  public AddNodePackageStaging.Status packageStageStatus(UUID clusterId, UUID taskId) {
+    var rows = jdbc.queryForList("""
+      select t.status,t.result,t.deadline from kf_external_add_node_tasks t
+      join kf_external_add_node_previews p on p.id=t.preview_id
+      where t.id=? and p.cluster_id=? and t.command='STAGE_PACKAGE'
+      """, taskId, clusterId);
+    if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Kafka package staging task not found.");
+    var row = rows.getFirst();
+    var result = row.get("result") == null ? null : parse(row.get("result"), Result.class);
+    return AddNodePackageStaging.status(taskId, row.get("status").toString(), instant(row.get("deadline")),
+        result == null ? null : result.message());
+  }
+
+  @Transactional
   public Map<String, Object> claim(String agentId) {
     var a = agent(agentId);
     requireAgent(a);
@@ -549,9 +607,31 @@ public class ExternalAddNodeReadinessService {
             agentId);
     if (rows.isEmpty()) return Map.of();
     var row = rows.getFirst();
-    if (!row.get("context_hash")
-        .equals(context((UUID) row.get("cluster_id"), parse(row.get("request"), Request.class))))
+    boolean staging = AddNodePackageStaging.EXTERNAL_COMMAND.equals(row.get("command"));
+    UUID clusterId = (UUID) row.get("cluster_id");
+    try {
+      if (!row.get("context_hash").equals(context(clusterId, parse(row.get("request"), Request.class)))) {
+        if (!staging) return Map.of();
+        throw conflict("Candidate scope changed. Run precheck again before staging.");
+      }
+      if (staging) {
+        var stage = parse(row.get("parameters"), AddNodePackageStaging.Request.class);
+        var approved = artifacts.resolve(cluster(clusterId).getKafkaVersion(), stage.artifactId());
+        if (!approved.checksum().equals(stage.checksum()) || !approved.version().equals(stage.kafkaVersion()))
+          throw conflict("The approved Kafka package changed before staging.");
+        conflicts.verify(clusterId);
+        if (inspection.candidates(clusterId).candidates().stream().noneMatch(
+            candidate -> candidate.agentId().equals(agentId) && candidate.blockers().isEmpty()))
+          throw conflict("Package staging requires an unassigned external host.");
+      }
+    } catch (RuntimeException failure) {
+      if (!staging) throw failure;
+      String message = failure instanceof ResponseStatusException scopeError ? scopeError.getReason()
+          : "The approved package or candidate scope could not be verified.";
+      jdbc.update("update kf_external_add_node_tasks set status='FAILED',result=? where id=?",
+          json(new Result(null, "FAILED", null, message)), row.get("id"));
       return Map.of();
+    }
     UUID token = UUID.randomUUID();
     jdbc.update(
         "update kf_external_add_node_tasks set status='RUNNING',claim_token=? where id=?",
@@ -617,6 +697,11 @@ public class ExternalAddNodeReadinessService {
       } catch (Exception e) {
         throw conflict("Inspection evidence time is invalid.");
       }
+      if ("B03".equals(code) && "PASS".equals(c.path("status").asText())
+          && !BrokerCapacityEvidence.meets(c.path("observed"),
+              request.get("minDiskWriteMiBps") instanceof Number disk ? disk.intValue() : 0,
+              request.get("minBrokerNetworkMiBps") instanceof Number network ? network.intValue() : 0))
+        throw conflict("Broker capacity evidence is missing.");
       if (!AGENT_CODES.contains(code)
           || !codes.add(code)
           || !Set.of("PASS", "FAIL", "UNKNOWN").contains(c.path("status").asText())

@@ -14,6 +14,9 @@ public class AddNodeReadinessProperties {
     @Min(1) private int timeoutSeconds = 30;
     @Min(1) private int minAvailableMemoryMb = 4096;
     @Min(1) private int minDiskGb = 20;
+    // Zero means no workload floor has been approved for this installation.
+    @Min(0) private int minDiskWriteMiBps;
+    @Min(0) private int minBrokerNetworkMiBps;
     @Min(1) private int minInodes = 10000;
     @Min(1) private int maxQuorumLag = 10;
     @Min(1) private int maxTopics = 1000;

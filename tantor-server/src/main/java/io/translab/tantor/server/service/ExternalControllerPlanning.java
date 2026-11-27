@@ -677,6 +677,7 @@ public class ExternalControllerPlanning {
                 commonPolicy.getMinInodes(),
                 commonPolicy.getAllowedJavaMajors()),
             settings);
+    ControllerPlacement.validate(plan, policy.getControllerFailureDomains());
     quorum.healthyBaseline(baseline(plan), live, commonPolicy.getMaxQuorumLag(), Instant.now());
     return plan.freeze(mapper);
   }

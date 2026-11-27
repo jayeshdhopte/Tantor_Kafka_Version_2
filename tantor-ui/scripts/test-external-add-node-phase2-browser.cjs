@@ -11,15 +11,21 @@ const path = require('node:path');
  const react=dep('react'),router=dep('react-router-dom');assert(react&&router);
  const browser=await chromium.launch({headless:true,...(process.env.CHROME_EXECUTABLE?{executablePath:process.env.CHROME_EXECUTABLE}:{})});
  const context=await browser.newContext({viewport:{width:1440,height:1100}});
- const results=[];let mode='FAIL',posts=0,otherMutations=0,body,preview;
+ const results=[];let mode='FAIL',posts=0,otherMutations=0,stagePosts=0,body,preview;
  const check=(code,status,observed)=>({code,name:({C15:'Package SHA-256',B01:'Proposed broker identity',B02:'Broker storage layout'})[code]||'Live readiness observation',status,expected:'Current measured evidence',observed,remedy:status==='PASS'?'':'Resolve the difference and rerun checks.'});
- const newPreview=()=>({id:'preview-fixture',contextHash:'a'.repeat(64),status:mode==='FAIL'?'BLOCKED':'PASS',expiresAt:new Date(Date.now()+(mode==='EXPIRED'?500:120000)).toISOString(),checks:[check('B01',mode==='FAIL'?'FAIL':'PASS','Reserved identity check'),check('B02',mode==='FAIL'?'FAIL':'PASS','Storage layout check'),check('C01','PASS','Existing cluster ID verified'),check('C02','PASS',{voterCount:3}),check('RACK','PASS','Candidate matches the live rack policy.'),check('C15',mode==='FAIL'?'FAIL':'PASS',mode==='FAIL'?'Checksum mismatch — TEST DATA':'Approved SHA-256 verified — TEST DATA')],deploymentEnabled:false});
+ const newPreview=()=>({id:'preview-fixture',contextHash:'a'.repeat(64),status:['FAIL','MISSING'].includes(mode)?'BLOCKED':'PASS',expiresAt:new Date(Date.now()+(mode==='EXPIRED'?500:120000)).toISOString(),checks:[...['C09','C12','C13'].map(code=>check(code,'PASS','Fresh host')),check('C14',mode==='MISSING'?'FAIL':'PASS','Package cache'),check('B01',mode==='FAIL'?'FAIL':'PASS','Reserved identity check'),check('B02',mode==='FAIL'?'FAIL':'PASS','Storage layout check'),check('C01','PASS','Existing cluster ID verified'),check('C02','PASS',{voterCount:3}),check('RACK','PASS','Candidate matches the live rack policy.'),check('C15',mode==='FAIL'?'FAIL':'PASS',mode==='FAIL'?'Checksum mismatch — TEST DATA':'Approved SHA-256 verified — TEST DATA')],deploymentEnabled:false});
  try {
   await context.route('**/src/main.tsx*',route=>route.fulfill({contentType:'application/javascript',body:`import '/src/index.css';import React from '${react}';import ReactDOM from '${react.replace('/react.js','/react-dom_client.js')}';import{BrowserRouter,Routes,Route}from '${router}';import{AuthContext}from '/src/contexts/authContextDef.ts';import{ExternalClusterAddNode}from '/src/pages/ExternalClusterAddNode.tsx';ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(AuthContext.Provider,{value:{decodedToken:{roles:['admin']}}},React.createElement(BrowserRouter,null,React.createElement(Routes,null,React.createElement(Route,{path:'/external-clusters/:id/add-node',element:React.createElement(ExternalClusterAddNode)})))));`}));
   await context.route('**/api/**',async route=>{
    const request=route.request(),url=new URL(request.url());
    if(request.method()==='POST'&&url.pathname.endsWith('/add-node/readiness')) {
     posts++;body=request.postDataJSON();preview=newPreview();await new Promise(resolve=>setTimeout(resolve,250));return route.fulfill({json:preview});
+   }
+   if(request.method()==='POST'&&url.pathname.endsWith('/preview-fixture/stage-package')) {
+    stagePosts++; return route.fulfill({json:{id:'stage-fixture',status:'PENDING',message:'Staging'}});
+   }
+   if(url.pathname.endsWith('/package-stage/stage-fixture')) {
+    mode='PASS'; return route.fulfill({json:{id:'stage-fixture',status:'SUCCESS',message:'Staged'}});
    }
    if(url.pathname.endsWith('/add-node/broker-review/preview-fixture'))return route.fulfill({json:{previewId:preview.id,contextHash:preview.contextHash,expiresAt:preview.expiresAt,proposedPlan:{nodeId:2,kafkaClusterId:'existing-kafka-id',kafkaVersion:'4.3.0'},planDigest:'c'.repeat(64),serviceName:'broker.service',configPath:'/opt/tantor/kafka/config/broker.properties',executionEnabled:false,blockers:['External execution release gate is held — TEST DATA']}});
    if(request.method()!=='GET'){otherMutations++;return route.fulfill({status:500,json:{message:'Unexpected mutation'}});}
@@ -38,11 +44,21 @@ const path = require('node:path');
   assert.equal(await page.getByText('Candidate matches the live rack policy.',{exact:true}).count(),0);
   results.push('Rack handling stays in the backend without a wizard field or successful check row');
   await page.screenshot({path:path.join(output,'01-failed-checks-test-data.png'),fullPage:true});
-  mode='PASS';await page.getByRole('button',{name:/^Run Precheck/}).click();await page.getByText('Precheck passed.',{exact:false}).waitFor();await page.getByText('External execution release gate is held — TEST DATA',{exact:true}).waitFor();assert.equal(await page.getByText('Broker node ID',{exact:true}).count(),0);assert(await next.isDisabled());results.push('Current PASS loads the broker plan while the release gate still blocks deployment');
+  mode='MISSING';await page.getByRole('button',{name:/^Run Precheck/}).click();
+  const stage=page.getByRole('button',{name:'Stage Kafka package',exact:true});
+  await stage.waitFor();assert.equal(stagePosts,0);assert(await next.isDisabled());
+  await stage.click();await page.getByText('Staging the approved Kafka package',{exact:false}).waitFor();
+  await page.getByText('Precheck passed.',{exact:false}).waitFor();assert.equal(stagePosts,1);
+  results.push('Package staging requires explicit action and reruns readiness at completion');await page.getByText('External execution release gate is held — TEST DATA',{exact:true}).waitFor();assert.equal(await page.getByText('Broker node ID',{exact:true}).count(),0);assert(await next.isDisabled());results.push('Current PASS loads the broker plan while the release gate still blocks deployment');
   await page.getByRole('button',{name:'Back',exact:true}).click();
   const radios=page.getByRole('radio');assert(await radios.nth(1).isEnabled());assert(await radios.nth(2).isEnabled());
   await page.getByLabel('Artifacts Directory',{exact:true}).fill('/srv/tantor/artifacts');
-  await page.getByRole('button',{name:'Config',exact:true}).click();
+  const configure=page.getByRole('button',{name:'Config',exact:true});
+  const previewButton=page.getByRole('button',{name:'Preview',exact:true});
+  const dataDirectory=page.getByRole('textbox',{name:'Broker Data Directory',exact:true});
+  assert((await configure.boundingBox()).y>(await dataDirectory.boundingBox()).y);
+  assert((await configure.boundingBox()).y<(await previewButton.boundingBox()).y);
+  await configure.click();
   const config = page.getByRole('dialog',{name:'Kafka configuration'});
   await config.getByLabel('advertised.host',{exact:true}).fill('192.0.2.20');
   await config.getByRole('button',{name:'Use 192.0.2.10',exact:true}).click();
@@ -61,7 +77,7 @@ const path = require('node:path');
   mode='EXPIRED';await page.getByRole('button',{name:'Run Precheck Again',exact:true}).click();await page.getByText('Precheck expired. Run it again before deploying.',{exact:false}).waitFor();assert(await next.isDisabled());results.push('Elapsed expiry blocks without waiting for a server refresh');
   mode='PASS';await page.getByRole('button',{name:'Run Precheck Again',exact:true}).click();await page.getByText('Precheck passed.',{exact:false}).waitFor();mode='STALE';await page.getByText('Precheck expired. Run it again before deploying.',{exact:false}).waitFor({timeout:10000});assert(await next.isDisabled());results.push('Server context invalidation removes PASS');
   await page.getByRole('button',{name:'Refresh inventory',exact:true}).click();assert.equal(await page.getByLabel('Target external host',{exact:true}).inputValue(),'');results.push('Inventory refresh clears candidate and evidence');
-  assert.equal(otherMutations,0);assert.equal(errors.length,0,errors.join('\n'));results.push('Only read-only readiness POSTs; no deployment requests or React errors');
+  assert.equal(otherMutations,0);assert.equal(errors.length,0,errors.join('\n'));results.push('Readiness and explicit package staging only; no deployment requests or React errors');
   fs.writeFileSync(path.join(output,'acceptance.json'),JSON.stringify({fixtureOnly:true,liveAcceptance:false,passed:results,readinessPosts:posts,otherMutations},null,2));console.log(JSON.stringify({passed:results.length,readinessPosts:posts,otherMutations,output},null,2));
  }finally{await context.close();await browser.close();}
 })().catch(error=>{console.error(error);process.exit(1);});

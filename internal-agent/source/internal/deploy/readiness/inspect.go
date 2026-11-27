@@ -56,6 +56,8 @@ type Request struct {
 	LimitNofile                  int              `json:"limitNofile"`
 	MinAvailableMemoryMb         int              `json:"minAvailableMemoryMb"`
 	MinDiskGb                    int              `json:"minDiskGb"`
+	MinDiskWriteMiBps            int              `json:"minDiskWriteMiBps,omitempty"`
+	MinBrokerNetworkMiBps        int              `json:"minBrokerNetworkMiBps,omitempty"`
 	MinInodes                    int              `json:"minInodes"`
 	AllowedJavaMajors            []int            `json:"allowedJavaMajors"`
 	PeerProbes                   []PeerProbe      `json:"peerProbes"`
@@ -103,7 +105,7 @@ func Validate(raw, hostID string) (Request, error) {
 	if net.ParseIP(r.HostIP) == nil {
 		return r, fmt.Errorf("candidate IP must be explicit")
 	}
-	if r.MinAvailableMemoryMb < 1 || r.MinDiskGb < 1 || r.MinInodes < 1 || r.LimitNofile < 1 {
+	if r.MinDiskWriteMiBps < 0 || r.MinBrokerNetworkMiBps < 0 || r.MinAvailableMemoryMb < 1 || r.MinDiskGb < 1 || r.MinInodes < 1 || r.LimitNofile < 1 {
 		return r, fmt.Errorf("positive admission policy required")
 	}
 	if r.DeploymentSettings != nil {
@@ -152,7 +154,7 @@ func Inspect(ctx context.Context, r Request, hostID string, exec executor.Execut
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	report := Report{SchemaVersion: "add-node/v1", HostID: hostID, ContextHash: r.ContextHash}
-	probe, probeErr := listenProbe(ctx, net.JoinHostPort(r.HostIP, r.BrokerPort), r.PeerProbes)
+	probe, probeErr := listenProbe(ctx, net.JoinHostPort(r.HostIP, r.BrokerPort), r.PeerProbes, r.MinBrokerNetworkMiBps > 0)
 	if probe != nil {
 		defer probe.listener.Close()
 	}
@@ -355,6 +357,32 @@ done`, append([]string{r.RuntimeUser, strconv.Itoa(r.MinDiskGb * 1024 * 1024), s
 		}
 		put(test.code, test.name, state, fmt.Sprintf("Nonce-bound probes from %d configured %s host(s)", test.expected, test.role), count,
 			"Configure enrolled client probe hosts and keep all required peer agents online; resolve routing/firewall failures. This is a route probe, not post-start Kafka verification.")
+	}
+	if checks["B03"].Status == "PASS" && (r.MinDiskWriteMiBps > 0 || r.MinBrokerNetworkMiBps > 0) {
+		state, remedy := "PASS", ""
+		if r.MinBrokerNetworkMiBps > 0 {
+			rate, measured := probe.brokerThroughput()
+			sizingObserved["brokerNetworkMiBps"] = rate
+			if !measured {
+				state, remedy = "UNKNOWN", "A throughput sample from each broker peer is required. Verify agent versions and network routes."
+			} else if rate < float64(r.MinBrokerNetworkMiBps) {
+				state, remedy = "FAIL", "Measured peer-to-candidate throughput is below the workload minimum."
+			}
+		}
+		if r.MinDiskWriteMiBps > 0 {
+			rate, err := diskWriteSample(ctx, r.DataPaths, exec)
+			sizingObserved["diskWriteMiBps"] = rate
+			if state == "PASS" {
+				if err != nil {
+					state, remedy = "UNKNOWN", "The bounded storage sample could not complete: "+err.Error()
+				} else if rate < float64(r.MinDiskWriteMiBps) {
+					state, remedy = "FAIL", "Measured synchronous write throughput is below the workload minimum."
+				}
+			}
+		}
+		put("B03", "Broker workload capacity", state,
+			map[string]any{"memoryAndPersistentStorage": sizingExpectation, "minDiskWriteMiBps": r.MinDiskWriteMiBps, "minBrokerNetworkMiBps": r.MinBrokerNetworkMiBps},
+			sizingObserved, remedy)
 	}
 	if archive != "" && checks["C15"].Status == "PASS" && javaOK && r.ParcelDir != "" {
 		installed := filepath.Join(r.ParcelDir, "kafka", r.KafkaVersion)

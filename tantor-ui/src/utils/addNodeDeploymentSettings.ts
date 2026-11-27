@@ -27,3 +27,9 @@ export function addNodeSettingsRequest(settings: DeploymentSettings, role: AddNo
     controllerProperties: role === 'broker' ? undefined : settings.controllerProperties,
   };
 }
+
+export function packageStageAvailable(status: string | undefined, checks: { code: string; status: string }[]) {
+  return status === 'BLOCKED'
+    && ['C09', 'C12', 'C13'].every(code => checks.some(check => check.code === code && check.status === 'PASS'))
+    && checks.some(check => (check.code === 'C14' || check.code === 'B10') && check.status === 'FAIL');
+}
