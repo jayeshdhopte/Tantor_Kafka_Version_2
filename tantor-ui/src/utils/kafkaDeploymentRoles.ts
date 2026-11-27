@@ -46,3 +46,10 @@ export type AddNodeRole = Exclude<typeof KRAFT_ROLE_OPTIONS[number]['id'], 'brok
 export const ADD_NODE_ROLES = KRAFT_ROLE_OPTIONS.filter(role => role.id !== 'broker_controller');
 
 export const ADD_NODE_STEPS = ['Node Details', 'Topology & Configuration Preview'];
+
+export function observedControllerCount(checks?: { code: string; observed: unknown }[]) {
+  const observed = checks?.find(check => check.code === 'C02')?.observed;
+  if (typeof observed !== 'object' || observed === null || !('voterCount' in observed)) return undefined;
+  const count = observed.voterCount;
+  return typeof count === 'number' && Number.isSafeInteger(count) && count > 0 ? count : undefined;
+}

@@ -21,7 +21,7 @@ const assert = require('node:assert/strict');
     const settings = { installPath: '/opt/tantor/kafka', configDirectory: '/opt/tantor/kafka/config', javaHome: '/opt/java-17', runtimeUser: 'kafka', brokerDataPaths: ['/data/broker'], brokerMetadataPath: '', brokerLogPath: '/var/log/broker', brokerHeapXmx: '1G', controllerDataPaths: ['/data/controller'], controllerMetadataPath: '/data/controller-metadata', controllerLogPath: '/var/log/controller', controllerHeapXmx: '1G' };
     const runtimeTasks = new Map();
     const checks = () => [
-      ...['COMMON', 'BROKER'].flatMap(phase => Array.from({ length: phase === 'COMMON' ? 21 : 11 }, (_, i) => ({ code: `${phase[0]}${String(i + 1).padStart(2, '0')}`, phase, name: `${phase} check ${i + 1}`, status: 'PASS', expected: 'Required evidence', observed: 'Verified', remedy: '', observedAt: new Date().toISOString(), source: 'FIXTURE' }))),
+      ...['COMMON', 'BROKER'].flatMap(phase => Array.from({ length: phase === 'COMMON' ? 21 : 11 }, (_, i) => ({ code: `${phase[0]}${String(i + 1).padStart(2, '0')}`, phase, name: `${phase} check ${i + 1}`, status: 'PASS', expected: 'Required evidence', observed: phase === 'COMMON' && i === 1 ? { voterCount: 4 } : 'Verified', remedy: '', observedAt: new Date().toISOString(), source: 'FIXTURE' }))),
       { code: 'B_RACK', phase: 'BROKER', name: 'Candidate rack configuration', status: rack ? 'PASS' : 'FAIL', expected: 'Explicit actual rack/zone for this candidate', observed: { existingRacks: ['rack1'], candidateRack: rack }, remedy: rack ? '' : "Ask an administrator to verify the candidate's rack.", observedAt: new Date().toISOString(), source: 'FIXTURE' },
     ];
     const common = () => ({ previewId: '00000000-0000-0000-0000-' + String(30 + previews).padStart(12, '0'), clusterId: 'cluster', hostId: 'candidate', contextHash: (rack ? 'b' : 'a').repeat(64), checkedAt: new Date().toISOString(), expiresAt: commonExpires, status: rack ? 'PASS' : 'BLOCKED', checks: checks(), brokerPlan: { brokerRack: rack, deploymentSettings: { ...settings, installPath: '/srv/tantor-test', configDirectory: '/srv/tantor-test/config' } }, deploymentEnabled: false });
@@ -64,9 +64,16 @@ const assert = require('node:assert/strict');
     await page.getByRole('button', { name: 'Cancel', exact: true }).last().click();
     await page.getByLabel('Target host', { exact: true }).selectOption('candidate');
     await page.getByRole('radio', { name: /separate processes/ }).check();
+    assert.equal(await page.getByLabel('Cluster ID', { exact: true }).inputValue(), 'abcdefghijklmnopqrstuv');
+    await page.getByLabel('Install Directory', { exact: true }).fill('/srv/tantor-test');
     await page.getByRole('button', { name: 'Config', exact: true }).click();
     const config = page.getByRole('dialog', { name: 'Kafka configuration' });
-    await config.getByLabel('Install Directory', { exact: true }).fill('/srv/tantor-test');
+    assert.equal(await config.getByLabel('advertised.host', { exact: true }).inputValue(), '192.0.2.10');
+    assert.equal(await config.getByLabel('advertised.host', { exact: true }).isEditable(), false);
+    await config.getByLabel('Broker Max Heap', { exact: true }).fill('2G');
+    await config.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('button', { name: 'Config', exact: true }).click();
+    assert.equal(await config.getByLabel('Broker Max Heap', { exact: true }).inputValue(), '1G');
     await config.getByLabel('Broker Min Heap', { exact: true }).fill('256M');
     await config.getByLabel('Broker Max Heap', { exact: true }).fill('512M');
     await config.getByLabel('Controller Port', { exact: true }).fill('19093');
@@ -76,8 +83,12 @@ const assert = require('node:assert/strict');
     assert.equal(await page.getByLabel('Runtime user', { exact: true }).count(), 0);
     assert.equal(await page.getByLabel('Configuration directory', { exact: true }).count(), 0);
     assert.equal(await page.getByLabel('Broker rack', { exact: true }).count(), 0);
-    await page.getByRole('button', { name: 'Preview topology and configuration', exact: true }).click();
+    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    await page.getByText('Process roles', { exact: true }).waitFor();
+    await page.getByText('3 existing · 4 planned after addition', { exact: false }).waitFor();
+    await page.getByText('num.io.threads=8', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Run Precheck', exact: true }).click();
+    await page.getByText('4 existing · 5 planned after addition', { exact: false }).waitFor();
     await page.getByRole('rowheader', { name: /Candidate rack configuration/ }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Run Layout Precheck', exact: true }).isDisabled(), true);
     await page.getByRole('button', { name: 'Run Precheck Again', exact: true }).click();

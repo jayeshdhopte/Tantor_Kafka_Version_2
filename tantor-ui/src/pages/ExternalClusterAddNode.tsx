@@ -7,8 +7,8 @@ import { useActiveClusterJobs } from '../hooks/useActiveClusterJobs';
 import { AddNodeConfigurationSummary, AddNodeDeploymentSettings } from '../components/AddNodeDeploymentSettings';
 import { ExternalControllerReview } from '../components/ExternalControllerReview';
 import { newRequestKey } from '../utils/addNodeRequestKey';
-import { AddNodeRolePicker } from '../components/AddNodeRolePicker';
-import { ADD_NODE_ROLES, ADD_NODE_STEPS, type AddNodeRole } from '../utils/kafkaDeploymentRoles';
+import { AddNodeControllerSummary, AddNodeRolePicker } from '../components/AddNodeRolePicker';
+import { ADD_NODE_ROLES, ADD_NODE_STEPS, observedControllerCount, type AddNodeRole } from '../utils/kafkaDeploymentRoles';
 import './ClusterAddNode.css';
 
 type ExternalCluster = {
@@ -36,6 +36,10 @@ async function read<T>(url: string, signal: AbortSignal): Promise<T> {
 function address(host: ExternalHost) {
   try { const values: unknown = JSON.parse(host.ipAddresses || '[]'); return Array.isArray(values) ? values.filter(value => typeof value === 'string').join(', ') || 'Not reported' : 'Not reported'; }
   catch { return 'Not reported'; }
+}
+function registeredAddress(host: ExternalHost) {
+  const addresses = address(host);
+  return addresses === 'Not reported' ? '' : addresses.split(', ')[0];
 }
 function unavailable(host: ExternalHost) {
   if (host.clusterId) return 'Already linked to an external cluster';
@@ -139,6 +143,8 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
   const supportedMode = cluster?.kafkaMode?.toLowerCase() === 'kraft';
   const canNavigate = Boolean(canManage && cluster && supportedMode && host && !unavailable(host) && !activeJob);
   const freshPass = Boolean(readiness?.status === 'PASS' && Date.parse(readiness.expiresAt) > now && readiness.checks.length > 0 && readiness.checks.every(check => check.status === 'PASS') && !activeJob);
+  const liveControllerCount = readiness && ['PASS', 'BLOCKED'].includes(readiness.status) && Date.parse(readiness.expiresAt) > now
+    ? observedControllerCount(readiness.checks) : undefined;
   const commonFresh = freshPass || Boolean(readiness?.controllerCommonPassed && readiness.expiresAt && Date.parse(readiness.expiresAt) > now && ['PASS', 'BLOCKED'].includes(readiness.status) && !activeJob);
   useEffect(() => {
     if (role !== 'broker' || step !== 2 || !previewId || !freshPass || accepted) return;
@@ -194,7 +200,8 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                   {step === 1 && <>
                     <p>Cluster identity and Kafka version come from the connected external cluster. Selecting a host does not assign it.</p>
                     <div className="add-node-fields"><label>Cluster<input readOnly value={cluster.name} /></label><label>Kafka version<input readOnly value={cluster.kafkaVersion || 'Not reported'} /></label>
-                      <label className="full">Target external host<select aria-label="Target external host" value={hostId} disabled={!supportedMode || Boolean(activeJob)} onChange={event => { invalidate(); setHostId(event.target.value); const selected = inventory.hosts.find(h => h.id === event.target.value); try { setHostIp(JSON.parse(selected?.ipAddresses || '[]')[0] || ''); } catch { setHostIp(''); } }}><option value="">Select an enrolled external host</option>
+                      <label>Cluster ID<input readOnly value={cluster.clusterId || 'Not reported'} /></label>
+                      <label className="full">Target external host<select aria-label="Target external host" value={hostId} disabled={!supportedMode || Boolean(activeJob)} onChange={event => { invalidate(); setHostId(event.target.value); const selected = inventory.hosts.find(h => h.id === event.target.value); setHostIp(selected ? registeredAddress(selected) : ''); }}><option value="">Select an enrolled external host</option>
                         {inventory.hosts.map(candidate => <option key={candidate.id} value={candidate.id} disabled={Boolean(unavailable(candidate))}>{candidate.hostname || candidate.agentName || candidate.id} — {address(candidate)}{unavailable(candidate) ? ` · ${unavailable(candidate)}` : ''}</option>)}
                       </select><small>Only online, unlinked external agents can be selected. Run the checks after reviewing the candidate profile.</small></label>
                     </div>
@@ -203,12 +210,14 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                       invalidate();
                       setInventory({ cluster, hosts: [...inventory.hosts.filter(item => item.id !== candidate.id), candidate] });
                       setHostId(candidate.id);
-                      setHostIp(candidate.ipAddresses ? address(candidate).split(', ')[0] : '');
+                      setHostIp(registeredAddress(candidate));
                       setEnrolling(false);
                     }} />}
                     <AddNodeRolePicker role={role} disabled={!canNavigate} external onChange={value => { invalidate(); setRole(value); }} />
-                    <AddNodeDeploymentSettings value={settings} role={role} disabled={!canNavigate} onChange={value => { invalidate(); setSettings(value); }}>
-                      <label>Candidate IP<input aria-label="Candidate IP" value={hostIp} onChange={event => { invalidate(); setHostIp(event.target.value); }} /></label>
+                    <AddNodeDeploymentSettings value={settings} role={role} disabled={!canNavigate}
+                      hostName={host && (host.hostname || host.agentName || host.id)}
+                      candidateAddress={host && { registered: registeredAddress(host), value: hostIp, onChange: setHostIp }}
+                      onChange={value => { invalidate(); setSettings(value); }}>
                       <label>Approved artifact ID (optional)<input aria-label="Approved artifact ID" value={artifactId} onChange={event => { invalidate(); setArtifactId(event.target.value); }} /></label>
                     </AddNodeDeploymentSettings>
                     {!inventory.hosts.some(candidate => !unavailable(candidate)) && <p className="add-node-notice warning" role="status">No eligible external host is currently enrolled. Enroll a host or restore its heartbeat, then refresh inventory.</p>}
@@ -216,7 +225,8 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                   {step === 2 && <>
                     <dl className="add-node-review">
                       <dt>Target host</dt><dd>{host?.hostname || hostId}<small>{hostIp}</small></dd>
-                      <dt>Process layout</dt><dd>{ADD_NODE_ROLES.find(option => option.id === role)?.label}</dd>
+                      <dt>Process roles</dt><dd>{ADD_NODE_ROLES.find(option => option.id === role)?.label}</dd>
+                      <AddNodeControllerSummary role={role} liveCount={liveControllerCount} />
                       <dt>Kafka version</dt><dd>{cluster.kafkaVersion || 'Not reported'}</dd>
                       <dt>Kafka cluster ID</dt><dd><code>{cluster.clusterId || 'Not reported'}</code></dd>
                       <AddNodeConfigurationSummary value={settings} role={role} />
@@ -241,7 +251,7 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                     {review?.blockers.map(blocker => <p key={blocker} className="add-node-notice warning">{blocker}</p>)}{reviewError && <p role="alert" className="add-node-notice error">{reviewError}</p>}{accepted ? <p role="status">Broker operation {accepted.state}. <Link to={`/jobs/${encodeURIComponent(accepted.jobId)}`}>Track broker execution</Link>. {accepted.state === 'SUCCEEDED' ? <>Broker registration, stable health and inventory publication verified. <Link to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}>View cluster nodes</Link>.</> : <>Startup alone does not confirm a verified addition. {accepted.error && <span>{accepted.error}</span>}</>}</p> : submissionUnknown ? <button className="add-node-button" disabled={submitting} onClick={() => void confirmSubmission()}>Check submission status</button> : <button className="add-node-button primary" disabled={!freshPass || !review?.executionEnabled || Date.parse(review.expiresAt) <= now || submitting || review.contextHash !== readiness?.contextHash} onClick={() => void deployBroker()}>{submitting ? 'Submitting broker operation…' : 'Deploy broker'}</button>}</>}
                   {!canNavigate && step > 1 && <p className="add-node-notice warning" role="alert">This selection is no longer available. Return to host selection or refresh inventory.</p>}
                   <footer className="add-node-footer">{step === 1 ? <Link className="add-node-button" to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}><ArrowLeft size={16} /> Cancel</Link> : <button className="add-node-button" disabled={submitting || submissionUnknown || controllerAccepted || Boolean(accepted)} onClick={() => { invalidate(); setStep(1); }}><ArrowLeft size={16} /> Back</button>}
-                    {step === 1 && <button className="add-node-button primary" disabled={!canNavigate} onClick={() => setStep(2)}>Preview topology and configuration <ArrowRight size={16} /></button>}
+                    {step === 1 && <button className="add-node-button primary" disabled={!canNavigate} onClick={() => setStep(2)}>Preview <ArrowRight size={16} /></button>}
                   </footer>
                 </section>
               </>}

@@ -1,3 +1,4 @@
+import { KafkaPropertyTable, type PropertyRow } from '../components/KafkaPropertyTable';
 import { KRAFT_ROLE_OPTIONS, ZOOKEEPER_ROLE_OPTIONS, type RoleChoice } from '../utils/kafkaDeploymentRoles';
 import { RefreshButton } from '../components/RefreshButton';
 import { SchemaRegistryFields, KafkaConnectFields } from '../components/ServiceConfigurationFields';
@@ -138,13 +139,6 @@ const KAFKA_CONNECT_DEPLOYMENT_ENABLED = true;
 
 const isUnifiedKafkaArtifact = (artifact: SchemaArtifact) =>
   (artifact.fileName || artifact.filename || '').toLowerCase().startsWith('tantor-unified-kafka-');
-
-type PropertyRow = {
-  key: string;
-  value: string;
-  required?: boolean;
-  locked?: boolean;
-};
 
 type NodeConfigState = {
   mode: ConfigMode;
@@ -2603,7 +2597,7 @@ export function ClusterDeployment({ onClose }: { onClose?: () => void }) {
                     {selectedPortValidationErrors.filter(error => error.startsWith(`${configModalHost.hostname}:`)).map(error => (
                       <div className="cd-node-port-error" key={error}>{error.replace(`${configModalHost.hostname}: `, '')}</div>
                     ))}
-                    <PropertyTable
+                    <KafkaPropertyTable
                       rows={cfg.rows}
                       hostIp={displayIp(configModalHost)}
                       onUseHostIp={() => updatePropertyValue(configModalHost.id, kind, ipRowKeyForKind(kind), displayIp(configModalHost))}
@@ -2643,7 +2637,7 @@ export function ClusterDeployment({ onClose }: { onClose?: () => void }) {
                   </button>
                 ))}
               </div>
-              <PropertyTable
+              <KafkaPropertyTable
                 rows={commonConfigs[commonConfigKind]}
                 hostIp=""
                 onUseHostIp={() => { }}
@@ -2698,59 +2692,6 @@ export function ClusterDeployment({ onClose }: { onClose?: () => void }) {
   }
 
   return mainContent;
-}
-
-function PropertyTable({
-  rows,
-  hostIp,
-  onUseHostIp,
-  onChange,
-}: {
-  rows: PropertyRow[];
-  hostIp: string;
-  onUseHostIp: () => void;
-  onChange: (key: string, value: string) => void;
-}) {
-  return (
-    <div className="cd-property-table-wrap">
-      <table className="cd-property-table">
-        <thead>
-          <tr>
-            <th style={{ width: hostIp ? '33.33%' : '64%' }}>Key</th>
-            <th style={{ width: hostIp ? '33.33%' : '36%' }}>Value</th>
-            {hostIp && <th style={{ width: '33.33%' }}>Action</th>}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(row => (
-            <tr key={row.key} className={row.required && !row.value.trim() ? 'required-missing' : ''}>
-              <td>
-                <span className="cd-prop-key">{row.key}</span>
-                {row.required && <small><b>*</b> Required</small>}
-              </td>
-              <td>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '24px' }}>
-                  <input
-                    value={row.value}
-                    onChange={e => onChange(row.key, e.target.value)}
-                    placeholder={row.required ? 'Required before preview' : ''}
-                    style={{ flex: 1 }}
-                  />
-                </div>
-              </td>
-              {hostIp && (
-                <td>
-                  <button type="button" onClick={onUseHostIp} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', height: '40px', boxSizing: 'border-box', background: '#FFFFFF', border: '1px solid #CCCCCC', borderRadius: '8px', padding: '10px 16px', color: '#332849', fontSize: '14px', fontFamily: 'Satoshi, sans-serif', fontWeight: 400, whiteSpace: 'nowrap' }}>
-                    Use {hostIp}
-                  </button>
-                </td>
-              )}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
 }
 
 function StatusBadge({ status }: { status: PrereqStatus }) {

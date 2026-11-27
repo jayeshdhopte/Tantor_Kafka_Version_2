@@ -12,8 +12,8 @@ import { BrokerAdditionPlanReview } from '../components/BrokerAdditionPlanReview
 import { ControllerAdditionPlanReview } from '../components/ControllerAdditionPlanReview';
 import { SeparateProcessAdditionPlanReview } from '../components/SeparateProcessAdditionPlanReview';
 
-import { AddNodeRolePicker } from '../components/AddNodeRolePicker';
-import { ADD_NODE_ROLES, ADD_NODE_STEPS, type AddNodeRole } from '../utils/kafkaDeploymentRoles';
+import { AddNodeControllerSummary, AddNodeRolePicker } from '../components/AddNodeRolePicker';
+import { ADD_NODE_ROLES, ADD_NODE_STEPS, observedControllerCount, type AddNodeRole } from '../utils/kafkaDeploymentRoles';
 
 type Host = {
   id: string;
@@ -36,7 +36,7 @@ type Cluster = {
   status: string;
   kafkaVersion?: string;
   kafkaClusterId?: string;
-  controllerCount: number;
+  controllerCount?: number;
   environment?: string;
   bootstrapServers?: string;
   hosts?: { hostId?: string }[];
@@ -151,9 +151,9 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
       : '';
   const canPreview = Boolean(canManage && cluster && selectedHost && !unavailableReason(selectedHost, cluster) && !clusterBlocker && !blockingJob);
   const reported = (value: unknown) => (typeof value === 'string' && value.trim()) || (typeof value === 'number' && Number.isFinite(value)) ? String(value) : 'Not reported';
-  const observedControllerCount = readiness.preview?.checks.find(check => check.code === 'C02' && check.status === 'PASS')?.observed;
-  const liveControllerCount = observedControllerCount as { voterCount?: number } | undefined;
-  const controllerCount = liveControllerCount?.voterCount ?? cluster?.controllerCount;
+  const liveControllerCount = readiness.fresh ? observedControllerCount(readiness.preview?.checks) : undefined;
+  const inventoryControllerCount = typeof cluster?.controllerCount === 'number' && cluster.controllerCount > 0 ? cluster.controllerCount : undefined;
+  const controllerCount = liveControllerCount ?? inventoryControllerCount;
   const confirmationRequired = controllerCount === 1 || controllerCount === 2;
   const canPrecheck = canPreview && (!confirmationRequired || acknowledgedControllerCount === controllerCount);
   const precheckPassed = readiness.commonPassed && (role === 'controller' || readiness.brokerPassed);
@@ -209,6 +209,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                   <div className="add-node-fields">
                     <label>Cluster<input readOnly value={cluster.name} /></label>
                     <label>Kafka version<input readOnly value={reported(cluster.kafkaVersion)} /></label>
+                    <label>Cluster ID<input readOnly value={reported(cluster.kafkaClusterId)} /></label>
                     <label className="full">Target host<select aria-label="Target host" aria-describedby="add-node-host-help" value={hostId} disabled={Boolean(clusterBlocker || blockingJob)} onChange={event => { setHostId(event.target.value); setRole('broker'); setAcknowledgedControllerCount(undefined); }}>
                       <option value="">Select a registered host</option>
                       {inventory.hosts.map(host => {
@@ -220,16 +221,18 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                   <button type="button" className="add-node-button" onClick={() => setEnrolling(true)}><Plus size={16} /> Add Host</button>
                   {enrolling && <AgentConnectivityModal onClose={closeEnrollment} />}
                   <AddNodeRolePicker role={role} onChange={selectRole} disabled={!canPreview} />
-                  {deploymentSettings && <AddNodeDeploymentSettings value={deploymentSettings} role={role} onChange={settings => { setDeploymentSettings(settings); setAcknowledgedControllerCount(undefined); }} disabled={Boolean(clusterBlocker || blockingJob)} />}
+                  {deploymentSettings && <AddNodeDeploymentSettings value={deploymentSettings} role={role}
+                    hostName={selectedHost && (selectedHost.hostname || selectedHost.id)}
+                    hostAddress={selectedHost && hostAddress(selectedHost).split(', ')[0]}
+                    onChange={settings => { setDeploymentSettings(settings); setAcknowledgedControllerCount(undefined); }} disabled={Boolean(clusterBlocker || blockingJob)} />}
                   {!inventory.hosts.some(host => !unavailableReason(host, cluster)) && <div className="add-node-notice warning">No eligible hosts are currently reported. Enroll or release a host in <Link to="/hosts">Hosts</Link>, then refresh inventory.</div>}
-                  <details className="add-node-identity"><summary>Inherited Kafka identity</summary><code>{reported(cluster.kafkaClusterId)}</code><p>This is the Kafka cluster ID. Node IDs have not been allocated.</p></details>
                 </>}
 
                 {step === 2 && <>
                   <dl className="add-node-review">
                     <dt>Target host</dt><dd>{selectedHost?.hostname || hostId}<small>{selectedHost ? hostAddress(selectedHost) : ''}</small></dd>
-                    <dt>Process layout</dt><dd>{ADD_NODE_ROLES.find(option => option.id === role)?.label}</dd>
-                    <dt>Controllers</dt><dd>{reported(controllerCount)} existing · {typeof controllerCount === 'number' ? controllerCount + (role === 'broker' ? 0 : 1) : 'Unknown'} after addition</dd>
+                    <dt>Process roles</dt><dd>{ADD_NODE_ROLES.find(option => option.id === role)?.label}</dd>
+                    <AddNodeControllerSummary role={role} liveCount={liveControllerCount} inventoryCount={inventoryControllerCount} />
                     <dt>Kafka version</dt><dd>{reported(cluster.kafkaVersion)}</dd>
                     <dt>Kafka cluster ID</dt><dd><code>{reported(cluster.kafkaClusterId)}</code></dd>
                     {deploymentSettings && <AddNodeConfigurationSummary value={deploymentSettings} role={role} />}
@@ -260,7 +263,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                 <footer className="add-node-footer">
                   {step === 1 ? <Link className="add-node-button" to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}><ArrowLeft size={16} /> Cancel</Link>
                     : <button className="add-node-button" onClick={() => { setStep(1); setPreviewRevision(value => value + 1); setAcknowledgedControllerCount(undefined); }}><ArrowLeft size={16} /> Back</button>}
-                  {step === 1 && <button className="add-node-button primary" disabled={!canPreview} onClick={() => setStep(2)}>Preview topology and configuration <ArrowRight size={16} /></button>}
+                  {step === 1 && <button className="add-node-button primary" disabled={!canPreview} onClick={() => setStep(2)}>Preview <ArrowRight size={16} /></button>}
                 </footer>
               </section>
             </>}
