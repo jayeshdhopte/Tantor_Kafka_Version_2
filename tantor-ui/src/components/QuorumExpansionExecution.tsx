@@ -1,12 +1,12 @@
 import { AddNodePrecheckProgress } from './AddNodePrecheckStatus';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { ReadinessPreview } from '../hooks/useAddNodeReadiness';
 
-export type CommonReadinessRefreshProps = { onRefreshCommon?: () => void; commonRunning?: boolean; commonError?: string; acknowledgedControllerCount?: number };
+export type ExpansionAcknowledgement = { acknowledgedControllerCount?: number };
 
 type Props = { clusterId: string; hostId: string; layout: 'CONTROLLER' | 'SEPARATE'; brokerRack?: string;
-  commonPreview: ReadinessPreview | null; runtimeTaskIds: string[]; expectedParticipants: number; maintenanceRequired: boolean; planCurrent?: boolean; planContextHash?: string } & CommonReadinessRefreshProps;
+  commonPreview: ReadinessPreview | null; runtimeTaskIds: string[]; expectedParticipants: number; maintenanceRequired: boolean; planContextHash?: string } & ExpansionAcknowledgement;
 type Review = { schemaVersion: string; previewId: string; clusterId: string; hostId: string; contextHash: string;
   status: 'RUNNING' | 'PASS' | 'BLOCKED' | 'EXPIRED' | 'STALE'; expiresAt: string; executionEnabled: boolean; message: string;
   proposedPlan: { layout: string; quorumMode: string; kafkaVersion: string; kafkaClusterId: string;
@@ -18,14 +18,13 @@ export function QuorumExpansionExecution(props: Props) {
   return <ExecutionSession key={context} {...props} />;
 }
 
-function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPreview, runtimeTaskIds, expectedParticipants, maintenanceRequired, planCurrent = true, onRefreshCommon, commonRunning = false, commonError = '', acknowledgedControllerCount }: Props) {
+function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPreview, runtimeTaskIds, expectedParticipants, maintenanceRequired, acknowledgedControllerCount }: Props) {
   const navigate = useNavigate();
   const [acknowledged, setAcknowledged] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [now, setNow] = useState(Date.now);
-  const [revision, setRevision] = useState(0);
   const idempotencyKey = useRef(crypto.randomUUID());
   const request = useRef<AbortController | null>(null);
   const base = `/api/v1/ui/clusters/${encodeURIComponent(clusterId)}/add-node/expansions`;
@@ -55,13 +54,13 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
     void poll(); return () => { abort.abort(); if (timer) clearTimeout(timer); };
     // The keyed session freezes the selected host, layout and evidence references.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, previewId, polling, revision]);
-  const commonFresh = Boolean(commonPreview && !commonRunning && !commonError && !['RUNNING', 'STALE', 'EXPIRED'].includes(commonPreview.status) && Date.parse(commonPreview.expiresAt) > now
+  }, [base, previewId, polling]);
+  const commonFresh = Boolean(commonPreview && !['RUNNING', 'STALE', 'EXPIRED'].includes(commonPreview.status) && Date.parse(commonPreview.expiresAt) > now
     && commonPreview.checks.filter(check => check.phase === 'COMMON').length === 21
     && commonPreview.checks.filter(check => check.phase === 'COMMON').every(check => check.status === 'PASS'));
   const brokerChecksPassed = layout !== 'SEPARATE' || commonPreview?.status === 'PASS';
-  const readyToCheck = planCurrent && commonFresh && brokerChecksPassed && expectedParticipants > 0 && runtimeTaskIds.length === expectedParticipants && (!maintenanceRequired || acknowledged);
-  const check = async () => {
+  const readyToCheck = commonFresh && brokerChecksPassed && expectedParticipants > 0 && runtimeTaskIds.length === expectedParticipants && (!maintenanceRequired || acknowledged);
+  const check = useEffectEvent(async () => {
     if (!readyToCheck || busy || !commonPreview) return;
     const abort = new AbortController(); request.current = abort; setBusy(true); setError(''); setReview(null);
     try {
@@ -73,7 +72,16 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
       if (!abort.signal.aborted) { idempotencyKey.current = crypto.randomUUID(); setReview(body); }
     } catch (failure) { if (!abort.signal.aborted) setError(failure instanceof Error ? failure.message : 'Expansion preflight failed.'); }
     finally { if (!abort.signal.aborted) setBusy(false); }
-  };
+  });
+  const checkStarted = useRef(false);
+  useEffect(() => {
+    if (!readyToCheck || checkStarted.current) return;
+    const start = setTimeout(() => {
+      checkStarted.current = true;
+      void check();
+    }, 0);
+    return () => clearTimeout(start);
+  }, [readyToCheck]);
   const fresh = Boolean(review && Date.parse(review.expiresAt) > now);
   const deploy = async () => {
     if (!review || !fresh || !readyToCheck || review.status !== 'PASS' || !review.executionEnabled || busy) return;
@@ -90,21 +98,15 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
     finally { if (!abort.signal.aborted) setBusy(false); }
   };
   return <section aria-label="Expansion execution review">
-    <h4>Final layout checks and deployment</h4>
-    <p>Approved participant observations: {runtimeTaskIds.length} / {expectedParticipants}. {commonFresh ? 'Common checks are current.' : 'Run fresh common checks before proceeding.'}</p>
-    {onRefreshCommon && <button className="add-node-button" disabled={busy || commonRunning} onClick={onRefreshCommon}>{commonRunning ? 'Refreshing common checks…' : 'Refresh common checks'}</button>}
-    <p><small>Refreshing common checks keeps participant observations that are still valid. Expired observations must be inspected again.</small></p>
-    {commonError && <p role="alert" className="add-node-remedy">{commonError}</p>}
-    {!planCurrent && <p role="status">Refresh the planning review before validating this layout.</p>}
-    {!brokerChecksPassed && <p role="status">Pass the broker prechecks before validating the separate-process layout.</p>}
-    {runtimeTaskIds.length !== expectedParticipants && <p role="status">Inspect each existing participant above. Only fresh approved observations count toward validation.</p>}
-    {maintenanceRequired && <label><input type="checkbox" checked={acknowledged} disabled={busy || Boolean(review)} onChange={event => setAcknowledged(event.target.checked)} /> I have scheduled downtime for existing brokers and controllers, following the static quorum script.</label>}
-    <button className="add-node-button" disabled={!readyToCheck || busy || polling && fresh} onClick={() => void check()}>{busy || polling && fresh ? 'Checking…' : 'Run Layout Precheck'}</button>
+    {maintenanceRequired && !acknowledged && <label className="cd-risk-ack">
+      <input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />
+      <span>I have scheduled downtime for the existing brokers and controllers.</span>
+    </label>}
     <AddNodePrecheckProgress running={!error && (polling && fresh || busy && !review)} />
     {review && !(polling && fresh) && <><p role="status">{fresh && review.status === 'PASS' ? 'Precheck successful' : fresh ? review.status : 'EXPIRED'} · {review.message}</p>
       {review.status === 'PASS' && !review.executionEnabled && <p>Execution remains held until release acceptance is complete.</p>}
     </>}
-    {error && <><p role="alert" className="add-node-remedy">{error}</p>{polling && <button className="add-node-button" onClick={() => setRevision(value => value + 1)}>Refresh check status</button>}</>}
-    <button className="add-node-button primary" disabled={busy || !readyToCheck || !fresh || review?.status !== 'PASS' || !review.executionEnabled} onClick={() => void deploy()}>Deploy {layout === 'SEPARATE' ? 'broker and controller' : 'controller'}</button>
+    {error && <p role="alert" className="add-node-notice error">{error}</p>}
+    <button className="cd-primary-btn" disabled={busy || !readyToCheck || !fresh || review?.status !== 'PASS' || !review.executionEnabled} onClick={() => void deploy()}>Deploy {layout === 'SEPARATE' ? 'broker and controller' : 'controller'}</button>
   </section>;
 }

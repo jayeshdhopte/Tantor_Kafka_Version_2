@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
-import { QuorumExpansionExecution, type CommonReadinessRefreshProps } from './QuorumExpansionExecution';
+import { useEffect, useState } from 'react';
+import { QuorumExpansionExecution, type ExpansionAcknowledgement } from './QuorumExpansionExecution';
 import type { ReadinessPreview } from '../hooks/useAddNodeReadiness';
-import { ParticipantInspectionTable, type InspectionParticipant } from './ParticipantInspectionTable';
+import { useParticipantRuntimeChecks, type InspectionParticipant } from './useParticipantRuntimeChecks';
+import { AddNodePrecheckProgress } from './AddNodePrecheckStatus';
 
 type Process = {
   role: 'controller' | 'broker'; nodeId: number | null; processRoles: string; configurationFile: string;
@@ -17,19 +18,14 @@ type Review = {
   contextHash: string; participants: InspectionParticipant[];
 };
 
-export function SeparateProcessAdditionPlanReview(props: { clusterId: string; hostId: string; brokerRack: string; commonPreview: ReadinessPreview | null } & CommonReadinessRefreshProps) {
+export function SeparateProcessAdditionPlanReview(props: { clusterId: string; hostId: string; brokerRack: string; commonPreview: ReadinessPreview | null } & ExpansionAcknowledgement) {
   return <SeparateReviewSession key={`${props.clusterId}:${props.hostId}:${props.brokerRack}`} {...props} />;
 }
 
-function SeparateReviewSession({ clusterId, hostId, brokerRack, commonPreview, onRefreshCommon, commonRunning, commonError, acknowledgedControllerCount }: { clusterId: string; hostId: string; brokerRack: string; commonPreview: ReadinessPreview | null } & CommonReadinessRefreshProps) {
+function SeparateReviewSession({ clusterId, hostId, brokerRack, commonPreview, acknowledgedControllerCount }: { clusterId: string; hostId: string; brokerRack: string; commonPreview: ReadinessPreview | null } & ExpansionAcknowledgement) {
   const [review, setReview] = useState<Review | null>(null);
-  const [runtimeEvidence, setRuntimeEvidence] = useState<Record<string, string>>({});
-  const onRuntimeEvidence = useCallback((serviceId: string, taskId: string | null) => {
-    setRuntimeEvidence(previous => { if ((previous[serviceId] || null) === taskId) return previous; const next = { ...previous }; if (taskId) next[serviceId] = taskId; else delete next[serviceId]; return next; });
-  }, []);
   const [error, setError] = useState('');
   const [expired, setExpired] = useState(false);
-  const [revision, setRevision] = useState(0);
   useEffect(() => {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -50,27 +46,25 @@ function SeparateReviewSession({ clusterId, hostId, brokerRack, commonPreview, o
       }
     })();
     return () => { abort.abort(); if (timer) clearTimeout(timer); };
-  }, [clusterId, hostId, brokerRack, revision]);
+  }, [clusterId, hostId, brokerRack]);
 
-  return <section aria-label="Separate-process addition plan">
-    <h3>Broker + Controller · separate-process planning</h3>
-    <p>One fresh host, two Kafka JVMs. Both retain the existing Kafka cluster ID and version. The controller must be verified before the broker starts.</p>
-    <button className="add-node-button" onClick={() => { setError(''); setExpired(true); setRevision(value => value + 1); }}>Refresh separate-process plan</button>
-    {error ? <p role="alert" className="add-node-remedy">{error}</p> : !review ? <p role="status">Reading the live quorum and planning both process identities…</p> : <>
-      {review.maintenanceRequired && <p role="status">Static quorum expansion requires planned downtime.</p>}
-      {expired && <p role="alert">This separate-process review expired. Refresh it for current observations.</p>}
-      {review.participants?.length > 0 && <><h4>Existing participant observations</h4><ParticipantInspectionTable clusterId={clusterId} contextHash={review.contextHash} participants={review.participants} onRuntimeEvidence={onRuntimeEvidence} /></>}
-      <QuorumExpansionExecution clusterId={clusterId} hostId={hostId} layout="SEPARATE" brokerRack={brokerRack} commonPreview={commonPreview} runtimeTaskIds={Object.values(runtimeEvidence)} expectedParticipants={new Set(review.participants.map(p => p.serviceId).filter(Boolean)).size} maintenanceRequired={review.maintenanceRequired} planCurrent={!expired} planContextHash={review.contextHash} onRefreshCommon={onRefreshCommon} commonRunning={commonRunning} commonError={commonError} acknowledgedControllerCount={acknowledgedControllerCount} />
-      <details className="add-node-identity"><summary>Workflow and recovery details</summary>
-      <h4>Controller-first workflow</h4>
-      <ol>{review.steps.map(step => <li key={step.code}><strong>{step.name}</strong><p>{step.scope}<br /><small>{step.script}</small></p></li>)}</ol>
-      <h4>Failure and resume behavior</h4>
-      <ul>{review.recoveryRules.map(rule => <li key={rule.checkpoint}><strong>{rule.checkpoint}</strong><p>{rule.requirement}</p></li>)}</ul>
-      <h4>Requirements before submission</h4><ul>{review.blockers.map(blocker => <li key={blocker}>{blocker}</li>)}</ul>
-      <p>No host/ID reservation, job, agent command or membership publication is created by this review.</p>
-      </details>
-    </>}
-  </section>;
+  if (error || expired) return <p role="alert" className="add-node-notice warning">{error || 'Planning review expired. Run precheck again.'}</p>;
+  if (!review) return <AddNodePrecheckProgress running />;
+  if (review.quorumMode === 'UNKNOWN') return <p role="alert" className="add-node-notice warning">The existing controller quorum could not be verified. Run precheck again.</p>;
+  return <LayoutChecks key={review.contextHash} review={review} clusterId={clusterId} hostId={hostId} commonPreview={commonPreview}
+    brokerRack={brokerRack} acknowledgedControllerCount={acknowledgedControllerCount} />;
+}
+
+function LayoutChecks({ review, clusterId, hostId, commonPreview, brokerRack, acknowledgedControllerCount }: {
+  review: Review; clusterId: string; hostId: string; commonPreview: ReadinessPreview | null;
+  brokerRack: string; acknowledgedControllerCount?: number;
+}) {
+  const evidence = useParticipantRuntimeChecks(clusterId, review.contextHash, review.participants);
+  if (!evidence) return <AddNodePrecheckProgress running />;
+  if (evidence.error) return <p role="alert" className="add-node-notice warning">{evidence.error}</p>;
+  return <QuorumExpansionExecution clusterId={clusterId} hostId={hostId} layout="SEPARATE" commonPreview={commonPreview}
+    brokerRack={brokerRack} runtimeTaskIds={evidence.taskIds} expectedParticipants={review.participants.length}
+    maintenanceRequired={review.maintenanceRequired} planContextHash={review.contextHash} acknowledgedControllerCount={acknowledgedControllerCount} />;
 }
 
 function validReview(value: unknown, clusterId: string, hostId: string, brokerRack: string): value is Review {

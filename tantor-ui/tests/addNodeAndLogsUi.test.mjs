@@ -143,7 +143,9 @@ test('Add Node preserves role-specific inputs and previews the selected install 
   const { AddNodeDeploymentSettings, AddNodeConfigurationSummary } = load('components/AddNodeDeploymentSettings.tsx', {
     react: { ...React, useState: initial => [initial, () => {}], useRef: () => ({ current: null }), useEffect: () => {} },
     './KafkaPropertyTable': {},
+    './serviceConfiguration': {},
     '../utils/kafkaDeploymentRoles': {},
+    '../utils/kafkaConfiguration': load('utils/kafkaConfiguration.ts'),
     '../pages/ClusterDeployment.css': {},
   });
   const value = { installPath: '/opt/kafka', configDirectory: '/opt/kafka/config', javaHome: '/jdk', runtimeUser: 'kafka',

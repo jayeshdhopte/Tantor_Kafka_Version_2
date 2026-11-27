@@ -1,3 +1,4 @@
+import { AddNodePreview } from '../components/AddNodePreview';
 import { AddNodePrecheckStatus } from '../components/AddNodePrecheckStatus';
 import { addNodeSettingsRequest, type DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { AgentConnectivityModal } from '../components/AgentConnectivityModal';
@@ -8,13 +9,13 @@ import { usePermissions } from '../hooks/usePermissions';
 import { useActiveClusterJobs } from '../hooks/useActiveClusterJobs';
 import { useAddNodeReadiness } from '../hooks/useAddNodeReadiness';
 import './ClusterAddNode.css';
-import { AddNodeConfigurationSummary, AddNodeDeploymentSettings } from '../components/AddNodeDeploymentSettings';
+import { AddNodeDeploymentSettings } from '../components/AddNodeDeploymentSettings';
 import { BrokerAdditionPlanReview } from '../components/BrokerAdditionPlanReview';
 import { ControllerAdditionPlanReview } from '../components/ControllerAdditionPlanReview';
 import { SeparateProcessAdditionPlanReview } from '../components/SeparateProcessAdditionPlanReview';
 
 import { AddNodeRolePicker } from '../components/AddNodeRolePicker';
-import { ADD_NODE_ROLES, ADD_NODE_STEPS, observedControllerCount, type AddNodeRole } from '../utils/kafkaDeploymentRoles';
+import { ADD_NODE_STEPS, observedControllerCount, type AddNodeRole } from '../utils/kafkaDeploymentRoles';
 
 type Host = {
   id: string;
@@ -223,34 +224,33 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                 </>}
 
                 {step === 2 && <>
-                  <dl className="add-node-review">
-                    <dt>Target host</dt><dd>{selectedHost?.hostname || hostId}<small>{selectedHost ? hostAddress(selectedHost) : ''}</small></dd>
-                    <dt>Process roles</dt><dd>{ADD_NODE_ROLES.find(option => option.id === role)?.label}</dd>
-                    <dt>Cluster ID</dt><dd><code>{reported(cluster.kafkaClusterId)}</code></dd>
-                    {deploymentSettings && <AddNodeConfigurationSummary value={deploymentSettings} role={role} />}
-                  </dl>
-                  {confirmationRequired && <div className="add-node-notice warning">
-                    <CircleAlert size={18} /><span>The existing quorum has {controllerCount} {controllerCount === 1 ? 'controller' : 'controllers'} and cannot tolerate the loss of a controller.
-                      <label className="add-node-confirmation"><input type="checkbox" checked={acknowledgedControllerCount === controllerCount}
+                  <AddNodePreview host={selectedHost?.hostname || hostId} address={selectedHost && hostAddress(selectedHost)}
+                    role={role} clusterId={reported(cluster.kafkaClusterId)} settings={deploymentSettings} />
+                  {confirmationRequired && <div className={canPrecheck ? 'cd-risk-ack-wrapper' : 'add-node-notice warning'}>
+                    <span>{!canPrecheck && <>The existing quorum has {controllerCount} {controllerCount === 1 ? 'controller' : 'controllers'} and cannot tolerate the loss of a controller.</>}
+                      <label className="cd-risk-ack"><input type="checkbox" checked={acknowledgedControllerCount === controllerCount}
                         onChange={event => setAcknowledgedControllerCount(event.target.checked ? controllerCount : undefined)} />
                         I understand the current controller topology has reduced availability and want to continue.</label>
                     </span>
                   </div>}
-                  <button className="add-node-button" disabled={!canPrecheck || readiness.running} onClick={runPrecheck}><ShieldCheck size={16} /> {readiness.preview || readiness.error ? 'Run Precheck Again' : 'Run Precheck'}</button>
+                  <section className="cd-panel add-node-prerequisites" aria-label="Prerequisites">
+                  <div className="cd-panel-title"><h2>Prerequisites</h2>
+                  <button className="cd-prereqs-check-btn" disabled={!canPrecheck || readiness.running} onClick={runPrecheck}><ShieldCheck size={16} /> {readiness.preview || readiness.error ? 'Run Precheck Again' : 'Run Precheck'}</button></div>
                   <AddNodePrecheckStatus running={readiness.running} passed={precheckPassed}
                     expired={readiness.expired || ['EXPIRED', 'STALE'].includes(readiness.preview?.status ?? '')} error={readiness.error}
                     checks={readiness.preview?.checks.filter(check => role !== 'controller' || check.phase === 'COMMON')} commonOnly={role !== 'broker'} />
-                  {canPrecheck && role === 'separate' && <SeparateProcessAdditionPlanReview clusterId={clusterId} hostId={hostId} brokerRack={String(readiness.preview?.brokerPlan.brokerRack || '')} commonPreview={readiness.preview} onRefreshCommon={runPrecheck} commonRunning={readiness.running} commonError={readiness.error} acknowledgedControllerCount={acknowledgedControllerCount} />}
-                  {canPrecheck && role === 'controller' && <ControllerAdditionPlanReview clusterId={clusterId} hostId={hostId} commonPreview={readiness.preview} onRefreshCommon={runPrecheck} commonRunning={readiness.running} commonError={readiness.error} acknowledgedControllerCount={acknowledgedControllerCount} />}
+                  {canPrecheck && precheckPassed && role === 'separate' && <SeparateProcessAdditionPlanReview clusterId={clusterId} hostId={hostId} brokerRack={String(readiness.preview?.brokerPlan.brokerRack || '')} commonPreview={readiness.preview} acknowledgedControllerCount={acknowledgedControllerCount} />}
+                  {canPrecheck && precheckPassed && role === 'controller' && <ControllerAdditionPlanReview clusterId={clusterId} hostId={hostId} commonPreview={readiness.preview} acknowledgedControllerCount={acknowledgedControllerCount} />}
                   {canPrecheck && role === 'broker' && precheckPassed && readiness.preview && <BrokerAdditionPlanReview key={readiness.preview.previewId} clusterId={clusterId} preview={readiness.preview} acknowledgedControllerCount={acknowledgedControllerCount} />}
-                  {(role === 'broker' && (!canPrecheck || !precheckPassed)) && <button className="add-node-button primary" disabled>Deploy Node</button>}
+                  {(!canPrecheck || !precheckPassed) && <button className="cd-primary-btn" disabled>{role === 'broker' ? 'Deploy Node' : role === 'controller' ? 'Deploy controller' : 'Deploy broker and controller'}</button>}
+                  </section>
                 </>}
 
                 {!canPreview && step > 1 && <div className="add-node-notice warning" role="alert">This selection is no longer available. Return to host selection or refresh inventory.</div>}
                 <footer className="add-node-footer">
                   {step === 1 ? <Link className="add-node-button" to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}><ArrowLeft size={16} /> Cancel</Link>
                     : <button className="add-node-button" onClick={() => { setStep(1); setPreviewRevision(value => value + 1); setAcknowledgedControllerCount(undefined); }}><ArrowLeft size={16} /> Back</button>}
-                  {step === 1 && <button className="add-node-button primary" disabled={!canPreview} onClick={() => setStep(2)}>Preview <ArrowRight size={16} /></button>}
+                  {step === 1 && <button className="cd-primary-btn" disabled={!canPreview} onClick={() => setStep(2)}>Preview <ArrowRight size={16} /></button>}
                 </footer>
               </section>
             </>}

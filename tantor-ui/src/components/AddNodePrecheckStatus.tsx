@@ -14,7 +14,7 @@ export function AddNodePrecheckStatus({ running, passed, expired, error, checks,
   if (running) return <AddNodePrecheckProgress running />;
   if (error) return <p role="alert" className="add-node-notice error">{error}</p>;
   if (expired) return <p role="status" className="add-node-notice warning">Precheck expired. Run it again before deploying.</p>;
-  if (passed) return <p role="status">{commonOnly ? 'Common precheck passed. Run the selected layout precheck to continue.' : 'Precheck passed.'}</p>;
+  if (passed) return commonOnly ? null : <p role="status">Precheck passed.</p>;
   if (!checks) return <p role="status">Precheck has not run.</p>;
 
   const blocker = checks.find(check => check.status !== 'PASS' && !['B01', 'B02'].includes(check.code));

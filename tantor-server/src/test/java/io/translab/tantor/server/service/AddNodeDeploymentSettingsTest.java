@@ -46,4 +46,20 @@ class AddNodeDeploymentSettingsTest {
         assertThrows(IllegalArgumentException.class,()->mapper.treeToValue(raw,AddNodeDeploymentSettings.class)
                 .withRuntimeDefaults("/usr/lib/jvm/jdk-17","kafka").validate());
     }
+    @Test void roleOverridesAcceptTuningAndRejectClusterOwnedSettings() throws Exception {
+        ObjectNode raw = mapper.valueToTree(settings());
+        var broker = raw.putObject("brokerProperties").put("log.retention.hours", "48").put("auto.create.topics.enable", "false");
+        var controller = raw.putObject("controllerProperties").put("metadata.log.segment.ms", "43200000");
+        var profile = mapper.treeToValue(raw, AddNodeDeploymentSettings.class);
+        profile.validate();
+        assertEquals("48", profile.applyOverrides("broker", Map.of("log.retention.hours", "72")).get("log.retention.hours"));
+        assertEquals("43200000", profile.applyOverrides("controller", Map.of()).get("metadata.log.segment.ms"));
+        broker.put("log.retention.hours", "48\nlisteners=overridden");
+        assertThrows(IllegalArgumentException.class, () -> mapper.treeToValue(raw, AddNodeDeploymentSettings.class).validate());
+        broker.put("log.retention.hours", "48").put("min.insync.replicas", "2");
+        assertThrows(IllegalArgumentException.class, () -> mapper.treeToValue(raw, AddNodeDeploymentSettings.class).validate());
+        broker.remove("min.insync.replicas");
+        controller.put("log.retention.hours", "48");
+        assertThrows(IllegalArgumentException.class, () -> mapper.treeToValue(raw, AddNodeDeploymentSettings.class).validate());
+    }
 }

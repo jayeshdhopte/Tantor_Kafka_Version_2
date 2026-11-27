@@ -48,7 +48,8 @@ public record AddNodeDeploymentSettings(String installPath, String configDirecto
         if(artifactsDirectory!=null)approvedPath(artifactsDirectory);
         validatePort(brokerPort,false);validatePort(controllerPort,false);
         validatePort(brokerJmxPort,true);validatePort(controllerJmxPort,true);
-        validateProperties(brokerProperties);validateProperties(controllerProperties);
+        validateProperties(brokerProperties, BROKER_OVERRIDES);
+        validateProperties(controllerProperties, CONTROLLER_OVERRIDES);
         for(var paths:List.of(brokerDataPaths,controllerDataPaths)) {
             if(paths.isEmpty()||paths.size()>16||new HashSet<>(paths).size()!=paths.size())throw new IllegalArgumentException("Provide 1–16 distinct data paths per process.");
             paths.forEach(AddNodeDeploymentSettings::approvedPath);
@@ -67,11 +68,56 @@ public record AddNodeDeploymentSettings(String installPath, String configDirecto
         // A configuration subdirectory of the installation is the normal deployment convention.
         if(overlap(configDirectory,installPath)&&!configDirectory.startsWith(installPath+"/"))throw new IllegalArgumentException("Configuration may be below the installation, never its ancestor.");
     }
-    private static void validateProperties(Map<String,String> properties) {
-        if (properties==null) return;
-        var permitted=Set.of("num.network.threads","num.io.threads");
-        if(!permitted.containsAll(properties.keySet())||properties.values().stream().anyMatch(value->!value.matches("[1-9][0-9]{0,3}")||Integer.parseInt(value)>256))
-            throw new IllegalArgumentException("Kafka thread overrides must be between 1 and 256 and use a supported property.");
+    private static final Set<String> BROKER_OVERRIDES = Set.of(
+            "num.partitions", "auto.create.topics.enable", "message.max.bytes", "replica.fetch.max.bytes",
+            "fetch.message.max.bytes", "socket.request.max.bytes", "log.segment.bytes", "log.retention.hours",
+            "log.retention.check.interval.ms", "num.replica.fetchers", "replica.lag.time.max.ms",
+            "num.network.threads", "num.io.threads", "socket.send.buffer.bytes", "socket.receive.buffer.bytes",
+            "group.initial.rebalance.delay.ms");
+    private static final Set<String> CONTROLLER_OVERRIDES = Set.of(
+            "controller.quorum.election.timeout.ms", "controller.quorum.fetch.timeout.ms",
+            "controller.quorum.election.backoff.max.ms", "controller.quorum.request.timeout.ms",
+            "metadata.log.segment.bytes", "metadata.log.segment.ms", "metadata.max.retention.bytes",
+            "metadata.max.retention.ms", "num.network.threads", "num.io.threads",
+            "socket.send.buffer.bytes", "socket.receive.buffer.bytes", "socket.request.max.bytes");
+    private static final Set<String> ALLOW_UNLIMITED = Set.of(
+            "log.retention.hours", "metadata.max.retention.bytes", "metadata.max.retention.ms",
+            "socket.send.buffer.bytes", "socket.receive.buffer.bytes");
+    private static final Set<String> LONG_OVERRIDES = Set.of(
+            "log.retention.check.interval.ms", "replica.lag.time.max.ms",
+            "metadata.log.segment.ms", "metadata.max.retention.bytes", "metadata.max.retention.ms");
+
+    private static void validateProperties(Map<String, String> properties, Set<String> allowed) {
+        if (properties == null) return;
+        for (var property : properties.entrySet()) {
+            var key = property.getKey();
+            var value = property.getValue();
+            if (!allowed.contains(key)) throw new IllegalArgumentException("Add Node cannot override " + key + " for this role.");
+            if (key.equals("auto.create.topics.enable")) {
+                if (!value.equals("true") && !value.equals("false"))
+                    throw new IllegalArgumentException(key + " must be true or false.");
+                continue;
+            }
+            long amount;
+            try {
+                if (!value.matches("-?[0-9]{1,19}")) throw new NumberFormatException();
+                amount = Long.parseLong(value);
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(key + " must be an integer.");
+            }
+            if (amount == -1 && ALLOW_UNLIMITED.contains(key)) continue;
+            long minimum = switch (key) {
+                case "group.initial.rebalance.delay.ms", "metadata.max.retention.bytes", "metadata.max.retention.ms" -> 0;
+                case "log.segment.bytes", "metadata.log.segment.bytes" -> 14;
+                default -> 1;
+            };
+            long maximum = switch (key) {
+                case "num.network.threads", "num.io.threads" -> 256;
+                default -> LONG_OVERRIDES.contains(key) ? Long.MAX_VALUE : Integer.MAX_VALUE;
+            };
+            if (amount < minimum || amount > maximum)
+                throw new IllegalArgumentException(key + " must be between " + minimum + " and " + maximum + ".");
+        }
     }
     public Map<String,String> applyOverrides(String role, Map<String,String> inherited) {
         var overrides="controller".equals(role)?controllerProperties:brokerProperties;
