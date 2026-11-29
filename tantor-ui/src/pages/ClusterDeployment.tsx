@@ -1,3 +1,4 @@
+import { DeploymentPreviewNode, DeploymentStatusBadge } from '../components/DeploymentPreviewNode';
 import { defaultCommonRows } from '../utils/kafkaConfiguration';
 import { KafkaPropertyTable, type PropertyRow } from '../components/KafkaPropertyTable';
 import { KRAFT_ROLE_OPTIONS, ZOOKEEPER_ROLE_OPTIONS, type RoleChoice } from '../utils/kafkaDeploymentRoles';
@@ -2298,17 +2299,10 @@ export function ClusterDeployment({ onClose }: { onClose?: () => void }) {
                 const addonRoles = addonRolesByHost[host.id] || [];
                 const result = prereqResults[host.id];
                 return (
-                  <div className="cd-preview-row" key={host.id}>
-                    <div className="cd-node-main">
-                      <strong>{host.hostname}</strong>
-                      <span>{displayIp(host)}</span>
-                    </div>
-                    <div className="cd-role-copy">
-                      <strong>{[role?.label, ...addonRoles.map(addon => addon === 'schema_registry' ? 'Schema Registry' : 'Kafka Connect')].filter(Boolean).join(' + ')}</strong>
-                      <span>{role?.detail}{addonRoles.length ? ' Includes host-specific data-service configuration.' : ''}</span>
-                    </div>
-                    <StatusBadge status={result?.status || 'IDLE'} />
-                  </div>
+                  <DeploymentPreviewNode key={host.id} host={host.hostname} address={displayIp(host)}
+                    role={[role?.label, ...addonRoles.map(addon => addon === 'schema_registry' ? 'Schema Registry' : 'Kafka Connect')].filter(Boolean).join(' + ')}
+                    detail={role ? role.detail + (addonRoles.length ? ' Includes host-specific data-service configuration.' : '') : undefined}
+                    status={result?.status || 'IDLE'} />
                 );
               })}
             </div>
@@ -2345,7 +2339,7 @@ export function ClusterDeployment({ onClose }: { onClose?: () => void }) {
                   <details className="cd-prereq-card" key={host.id} open={result.status === 'FAILED' || result.status === 'REBOOT_REQUIRED'}>
                     <summary>
                       <span>{host.hostname}</span>
-                      <StatusBadge status={result.status} />
+                      <DeploymentStatusBadge status={result.status} />
                     </summary>
                     {result.errorMsg || result.logOutput
                       ? <PrerequisiteLog result={result} />
@@ -2370,7 +2364,7 @@ export function ClusterDeployment({ onClose }: { onClose?: () => void }) {
                   const result = schemaChecksByHost[host.id] || { status: 'IDLE', logOutput: '', errorMsg: '' };
                   const config = schemaConfigFor(host.id);
                   return <details className="cd-prereq-card" key={host.id} open={result.status !== 'IDLE'}>
-                    <summary><span>{host.hostname} · port {config.port}</span><StatusBadge status={result.status} /></summary>
+                    <summary><span>{host.hostname} · port {config.port}</span><DeploymentStatusBadge status={result.status} /></summary>
                     <button className="cd-secondary-btn compact" disabled={checkingPrereqs || !config.artifactId || activeStatus(result.status)} onClick={() => runSchemaPrecheck(host.id)}>{activeStatus(result.status) && <Loader2 size={14} className="spin" />} Run Schema Registry pre-check</button>
                     {result.status !== 'IDLE' && <PrerequisiteLog result={result} />}
                   </details>;
@@ -2387,7 +2381,7 @@ export function ClusterDeployment({ onClose }: { onClose?: () => void }) {
                   const result = connectChecksByHost[host.id] || { status: 'IDLE', logOutput: '', errorMsg: '' };
                   const config = connectConfigFor(host.id);
                   return <details className="cd-prereq-card" key={host.id} open={result.status !== 'IDLE'}>
-                    <summary><span>{host.hostname} · port {config.port}</span><StatusBadge status={result.status} /></summary>
+                    <summary><span>{host.hostname} · port {config.port}</span><DeploymentStatusBadge status={result.status} /></summary>
                     <button className="cd-secondary-btn compact" disabled={checkingPrereqs || !config.artifactId || activeStatus(result.status)} onClick={() => runConnectPrecheck(host.id)}>{activeStatus(result.status) && <Loader2 size={14} className="spin" />} Run Kafka Connect pre-check</button>
                     {result.status !== 'IDLE' && <PrerequisiteLog result={result} />}
                   </details>;
@@ -2611,36 +2605,4 @@ export function ClusterDeployment({ onClose }: { onClose?: () => void }) {
   }
 
   return mainContent;
-}
-
-function StatusBadge({ status }: { status: PrereqStatus }) {
-  const normalized = status || 'IDLE';
-  const icon = normalized === 'SUCCESS'
-    ? null
-    : normalized === 'FAILED'
-      ? <XCircle size={13} />
-      : normalized === 'REBOOT_REQUIRED'
-        ? <AlertTriangle size={13} />
-        : normalized === 'RUNNING' || normalized === 'QUEUED'
-          ? <Loader2 size={13} className="spin" />
-          : null;
-
-  let text;
-  if (normalized === 'IDLE') {
-    text = 'Idle';
-  } else if (normalized === 'SUCCESS') {
-    text = 'Success';
-  } else if (normalized === 'FAILED') {
-    text = 'Failed';
-  } else if (normalized === 'RUNNING') {
-    text = 'Running';
-  } else if (normalized === 'QUEUED') {
-    text = 'Queued';
-  } else if (normalized === 'REBOOT_REQUIRED') {
-    text = 'Reboot Required';
-  } else {
-    text = normalized;
-  }
-
-  return <span className={`cd-status ${normalized.toLowerCase()}`}>{icon}{text}</span>;
 }

@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"io.translab/tantor-agent/internal/deploy/readiness"
 	"io.translab/tantor-agent/internal/executor"
+	"net"
+	"strconv"
+	"time"
 )
 
 func Run(ctx context.Context, command, raw, hostID string) (json.RawMessage, error) {
@@ -23,6 +26,8 @@ func Run(ctx context.Context, command, raw, hostID string) (json.RawMessage, err
 		ctx, cancel := context.WithDeadline(ctx, request.ExpiresAt)
 		defer cancel()
 		return json.Marshal(readiness.Inspect(ctx, request, hostID, executor.New(executor.Options{PrivilegeMode: "direct"})))
+	case "CHECK_PORTS":
+		return checkPorts(ctx, raw, hostID)
 	case "PROBE":
 		if err := readiness.Probe(ctx, raw, hostID); err != nil {
 			return nil, err
@@ -36,4 +41,37 @@ func Run(ctx context.Context, command, raw, hostID string) (json.RawMessage, err
 // StagePackage prepares an approved artifact in the candidate cache.
 func StagePackage(ctx context.Context, raw, hostID string, download func(string, string) (string, error)) error {
 	return readiness.StagePackage(ctx, raw, hostID, download)
+}
+
+func checkPorts(ctx context.Context, raw, hostID string) (json.RawMessage, error) {
+	var request struct {
+		HostID    string    `json:"hostId"`
+		Ports     []int     `json:"ports"`
+		ExpiresAt time.Time `json:"expiresAt"`
+	}
+	if json.Unmarshal([]byte(raw), &request) != nil || request.HostID != hostID ||
+		len(request.Ports) == 0 || len(request.Ports) > 4 || !request.ExpiresAt.After(time.Now()) {
+		return nil, fmt.Errorf("invalid port check request")
+	}
+	ctx, cancel := context.WithDeadline(ctx, request.ExpiresAt)
+	defer cancel()
+	unavailable := make([]int, 0, len(request.Ports))
+	seen := make(map[int]bool, len(request.Ports))
+	var config net.ListenConfig
+	for _, port := range request.Ports {
+		if port < 1 || port > 65535 || seen[port] {
+			return nil, fmt.Errorf("invalid port")
+		}
+		seen[port] = true
+		listener, err := config.Listen(ctx, "tcp", net.JoinHostPort("", strconv.Itoa(port)))
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			unavailable = append(unavailable, port)
+		} else {
+			_ = listener.Close()
+		}
+	}
+	return json.Marshal(map[string][]int{"unavailablePorts": unavailable})
 }

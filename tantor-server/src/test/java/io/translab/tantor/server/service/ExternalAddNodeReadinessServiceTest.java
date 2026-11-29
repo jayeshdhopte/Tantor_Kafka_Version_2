@@ -109,6 +109,37 @@ class ExternalAddNodeReadinessServiceTest {
   }
 
   @Test
+  void portChecksRejectDuplicatesAndCannotCrossClusterScope() {
+    var request = new ExternalAddNodeReadinessService.PortRequest("candidate", "192.0.2.10", List.of(9092, 9092));
+    assertThrows(IllegalArgumentException.class, () -> service.startPortCheck(clusterId, request));
+    verifyNoInteractions(jdbc);
+
+    var error = assertThrows(ResponseStatusException.class, () -> service.portCheckStatus(clusterId, previewId));
+    assertEquals(404, error.getStatusCode().value());
+    verify(jdbc).queryForList(contains("where id=? and cluster_id=?"), eq(previewId), eq(clusterId));
+  }
+
+  @Test
+  void agentCannotReturnUnrequestedPorts() throws Exception {
+    var observation = new ExternalAddNodeInspectionService.Observation(
+        ExternalAddNodeInspectionService.SCHEMA, agent.getId(), agent.getVersion(),
+        Instant.now(), List.of("192.0.2.10"), true, true, true, 0, 0, 0, false, false);
+    when(jdbc.queryForList(contains("from kf_external_add_node_observations"), eq("candidate")))
+        .thenReturn(List.of(Map.of("report", mapper.writeValueAsString(observation))));
+    var request = new ExternalAddNodeReadinessService.PortRequest("candidate", "192.0.2.10", List.of(9092, 9093));
+    UUID token = UUID.randomUUID();
+    var report = mapper.createObjectNode();
+    report.putArray("unavailablePorts").add(22);
+    var result = new ExternalAddNodeReadinessService.Result(token, "SUCCESS", report, "");
+    when(jdbc.queryForList(contains("from kf_external_add_node_port_checks"), eq(previewId), eq("candidate"), eq(token)))
+        .thenReturn(List.of(Map.of("status", "RUNNING", "parameters", mapper.writeValueAsString(request))));
+
+    var error = assertThrows(ResponseStatusException.class, () -> service.complete("candidate", previewId, result));
+    assertEquals("The result contains an unrequested or duplicate port.", error.getReason());
+    verify(jdbc, never()).update(anyString(), any(), any(), any());
+  }
+
+  @Test
   void profileRejectsTraversalAndInvalidListener() {
     assertDoesNotThrow(() -> ExternalAddNodeReadinessService.validate(request()));
     var r = request();

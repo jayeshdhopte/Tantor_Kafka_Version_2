@@ -593,6 +593,117 @@ public class ExternalAddNodeReadinessService {
         result == null ? null : result.message());
   }
 
+  public record PortRequest(String agentId, String hostIp, List<Integer> ports) {}
+  public record PortStatus(UUID id, String status, List<Integer> unavailablePorts, String message) {}
+
+  @Transactional
+  public PortStatus startPortCheck(UUID clusterId, PortRequest request) {
+    if (request == null || request.agentId() == null || !request.agentId().matches("[A-Za-z0-9_.:-]{1,255}")
+        || request.hostIp() == null || !request.hostIp().matches("[0-9a-fA-F:.]{3,64}")
+        || request.ports() == null || request.ports().isEmpty() || request.ports().size() > 4
+        || request.ports().stream().anyMatch(port -> port == null || port < 1 || port > 65535)
+        || new HashSet<>(request.ports()).size() != request.ports().size())
+      throw new IllegalArgumentException("Provide an enrolled host and up to four distinct TCP ports.");
+    jdbc.queryForList("select id from kf_discovery_agents where id=? for update", request.agentId());
+    verifyPortCandidate(clusterId, request);
+    jdbc.update("delete from kf_external_add_node_port_checks where deadline<now()-interval '1 day'");
+    if (Boolean.TRUE.equals(jdbc.queryForObject("""
+        select exists(select 1 from kf_external_add_node_port_checks
+          where agent_id=? and status in ('PENDING','RUNNING') and deadline>now())
+        """, Boolean.class, request.agentId())))
+      throw conflict("A port check is already active for this host.");
+    UUID id = UUID.randomUUID();
+    var deadline = Instant.now().plusSeconds(60);
+    jdbc.update("""
+        insert into kf_external_add_node_port_checks(id,cluster_id,agent_id,parameters,deadline)
+        values(?,?,?,?,?)
+        """, id, clusterId, request.agentId(), json(request), Timestamp.from(deadline));
+    return new PortStatus(id, "PENDING", List.of(), "");
+  }
+
+  @Transactional(readOnly = true)
+  public PortStatus portCheckStatus(UUID clusterId, UUID id) {
+    var rows = jdbc.queryForList("""
+        select status, result, deadline from kf_external_add_node_port_checks where id=? and cluster_id=?
+        """, id, clusterId);
+    if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Port check not found.");
+    var row = rows.getFirst();
+    var status = row.get("status").toString();
+    var result = row.get("result") == null ? null : parse(row.get("result"), Result.class);
+    if (result == null && Instant.now().isAfter(instant(row.get("deadline"))))
+      return new PortStatus(id, "EXPIRED", List.of(), "The external agent did not return a port check in time.");
+    var unavailable = new ArrayList<Integer>();
+    if (result != null && result.report() != null)
+      result.report().path("unavailablePorts").forEach(port -> unavailable.add(port.intValue()));
+    return new PortStatus(id, status, unavailable, result == null ? "" : result.message());
+  }
+
+  private void verifyPortCandidate(UUID clusterId, PortRequest request) {
+    var candidate = agent(request.agentId());
+    requireAgent(candidate);
+    guardAgent(candidate);
+    if (!candidate.getVersion().contains(".ports.1."))
+      throw conflict("Update the external agent to a release that supports Check Ports.");
+    if (!ips(candidate).contains(canonical(request.hostIp())))
+      throw conflict("Candidate address does not match enrollment.");
+    conflicts.verify(clusterId);
+    var observed = inspection.candidates(clusterId).candidates().stream()
+        .filter(item -> item.agentId().equals(request.agentId())).findFirst()
+        .orElseThrow(() -> conflict("Candidate is not enrolled."));
+    if (!observed.blockers().isEmpty()) throw conflict(observed.blockers().getFirst());
+  }
+
+  private Map<String, Object> claimPortCheck(String agentId) {
+    var rows = jdbc.queryForList("""
+        select id,cluster_id,parameters,deadline from kf_external_add_node_port_checks
+        where agent_id=? and status='PENDING' and deadline>now() order by deadline limit 1
+        for update skip locked
+        """, agentId);
+    if (rows.isEmpty()) return Map.of();
+    var row = rows.getFirst();
+    var request = parse(row.get("parameters"), PortRequest.class);
+    try {
+      verifyPortCandidate((UUID) row.get("cluster_id"), request);
+    } catch (ResponseStatusException blocked) {
+      jdbc.update("update kf_external_add_node_port_checks set status='FAILED',result=? where id=?",
+          json(new Result(null, "FAILED", null, blocked.getReason())), row.get("id"));
+      return Map.of();
+    }
+    UUID token = UUID.randomUUID();
+    jdbc.update("update kf_external_add_node_port_checks set status='RUNNING',claim_token=? where id=?",
+        token, row.get("id"));
+    return Map.of("id", row.get("id"), "command", "CHECK_PORTS", "claimToken", token,
+        "parameters", Map.of("hostId", request.agentId(), "ports", request.ports(),
+            "expiresAt", instant(row.get("deadline")).toString()));
+  }
+
+  private void completePortCheck(String agentId, UUID id, Result result) {
+    var rows = jdbc.queryForList("""
+        select status,result,parameters from kf_external_add_node_port_checks
+        where id=? and agent_id=? and claim_token=? and deadline>now() for update
+        """, id, agentId, result.claimToken());
+    if (rows.isEmpty()) throw conflict("Unknown or expired inspection claim.");
+    var row = rows.getFirst();
+    var expected = parse(row.get("parameters"), PortRequest.class).ports();
+    if ("SUCCESS".equals(result.status())) {
+      var report = result.report();
+      var unavailable = report == null ? null : report.path("unavailablePorts");
+      if (unavailable == null || !unavailable.isArray() || unavailable.size() > expected.size())
+        throw conflict("Invalid port check result.");
+      Set<Integer> reported = new HashSet<>();
+      for (var port : unavailable)
+        if (!port.isIntegralNumber() || !port.canConvertToInt() || !expected.contains(port.intValue())
+            || !reported.add(port.intValue()))
+          throw conflict("The result contains an unrequested or duplicate port.");
+    }
+    if (!"RUNNING".equals(row.get("status"))) {
+      if (!json(result).equals(row.get("result"))) throw conflict("A completed port check cannot be replaced.");
+      return;
+    }
+    jdbc.update("update kf_external_add_node_port_checks set status=?,result=? where id=?",
+        result.status(), json(result), id);
+  }
+
   @Transactional
   public Map<String, Object> claim(String agentId) {
     var a = agent(agentId);
@@ -605,7 +716,7 @@ public class ExternalAddNodeReadinessService {
                 + " and t.status='PENDING' and t.deadline>now() order by t.created_at limit 1 for"
                 + " update of t skip locked",
             agentId);
-    if (rows.isEmpty()) return Map.of();
+    if (rows.isEmpty()) return claimPortCheck(agentId);
     var row = rows.getFirst();
     boolean staging = AddNodePackageStaging.EXTERNAL_COMMAND.equals(row.get("command"));
     UUID clusterId = (UUID) row.get("cluster_id");
@@ -663,7 +774,10 @@ public class ExternalAddNodeReadinessService {
             id,
             agentId,
             result.claimToken());
-    if (rows.isEmpty()) throw conflict("Unknown or expired inspection claim.");
+    if (rows.isEmpty()) {
+      completePortCheck(agentId, id, result);
+      return;
+    }
     var row = rows.getFirst();
     if ("SUCCESS".equals(result.status()) && "INSPECT".equals(row.get("command")))
       validateReport(result, agentId, parse(row.get("parameters"), Map.class));

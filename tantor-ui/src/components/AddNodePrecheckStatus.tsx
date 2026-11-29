@@ -2,7 +2,7 @@ type Check = { code: string; name: string; status: string; remedy?: string };
 
 export function AddNodePrecheckProgress({ running }: { running: boolean }) {
   return running && <div className="add-node-precheck-progress">
-    <p role="status">Running precheckâ€¦</p>
+    <p role="status">Running precheck</p>
     <div className="cd-progress" role="progressbar" aria-label="Add Node precheck"><span /></div>
   </div>;
 }

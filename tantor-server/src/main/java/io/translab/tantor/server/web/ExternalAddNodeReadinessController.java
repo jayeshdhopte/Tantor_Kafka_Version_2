@@ -50,6 +50,22 @@ public class ExternalAddNodeReadinessController {
     return ResponseEntity.ok(service.packageStageStatus(clusterId, taskId));
   }
 
+  @PostMapping("/api/v1/ui/external-clusters/{clusterId}/add-node/port-checks")
+  public ResponseEntity<?> checkPorts(
+      @RequestHeader(value = "Authorization", required = false) String auth,
+      @PathVariable UUID clusterId, @RequestBody ExternalAddNodeReadinessService.PortRequest request) {
+    if (!allowed(auth)) return ResponseEntity.status(403).build();
+    return ResponseEntity.accepted().body(service.startPortCheck(clusterId, request));
+  }
+
+  @GetMapping("/api/v1/ui/external-clusters/{clusterId}/add-node/port-checks/{id}")
+  public ResponseEntity<?> checkPortsStatus(
+      @RequestHeader(value = "Authorization", required = false) String auth,
+      @PathVariable UUID clusterId, @PathVariable UUID id) {
+    if (!allowed(auth)) return ResponseEntity.status(403).build();
+    return ResponseEntity.ok(service.portCheckStatus(clusterId, id));
+  }
+
   @PostMapping("/api/v1/ui/external-clusters/discovery/add-node-tasks/{agentId}/claim")
   public ResponseEntity<?> claim(
       @RequestHeader(value = "Authorization", required = false) String auth,

@@ -137,12 +137,19 @@
 .add-node-service-config .cd-node-port-grid { margin-bottom: 12px; }
 .add-node-service-config .cd-property-table input[readonly] { background: #f5f3f7; }
 
-.add-node-preview-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .add-node-prerequisites { margin-top: 16px; }
 .cd-risk-ack-wrapper { margin: 12px 0; }
 .add-node-prerequisites .cd-primary-btn { margin-top: 12px; }
-@media (max-width: 640px) {
-  .add-node-preview-row { grid-template-columns: 1fr; }
-}
 
-.add-node-config-action { display: flex; justify-content: flex-end; margin-top: 16px; }
+.add-node-config-action { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: start; gap: 10px; margin-top: 16px; }
+.add-node-port-check { display: grid; gap: 6px; justify-items: start; }
+.add-node-port-check > span { font-size: 13px; }
+.add-node-preview-header .cd-stage-tabs button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.add-node-preview-title { display: flex; align-items: center; gap: 8px; }
+.add-node-preview-header h1:focus { outline: none; }
+.add-node-preview .cd-kraft-facts strong { overflow-wrap: anywhere; }
+.add-node-preview .cd-kraft-table-wrap { margin-top: 16px; }
+.add-node-property-preview { margin-top: 12px; }
+.add-node-property-preview dl { padding: 0 16px; font-size: 13px; }
+.add-node-property-preview dl > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.add-node-property-preview dd { margin: 0; overflow-wrap: anywhere; }

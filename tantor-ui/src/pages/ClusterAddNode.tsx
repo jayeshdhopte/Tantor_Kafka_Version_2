@@ -1,7 +1,8 @@
+import { AddNodePortCheck } from '../components/AddNodePortCheck';
 import { AddNodePackageStage } from '../components/AddNodePackageStage';
-import { AddNodePreview } from '../components/AddNodePreview';
+import { AddNodePreview, AddNodePreviewHeader } from '../components/AddNodePreview';
 import { AddNodePrecheckStatus } from '../components/AddNodePrecheckStatus';
-import { packageStageAvailable, addNodeSettingsRequest, type DeploymentSettings } from '../utils/addNodeDeploymentSettings';
+import { packageStageAvailable, inheritedPortSettings, addNodeSettingsRequest, type DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { AgentConnectivityModal } from '../components/AgentConnectivityModal';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
@@ -91,6 +92,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
   const [enrolling, setEnrolling] = useState(false);
   const [deploymentSettings, setDeploymentSettings] = useState<DeploymentSettings | null>(null);
   const [step, setStep] = useState(1);
+  const [checkingPorts, setCheckingPorts] = useState(false);
   const [stagingPackage, setStagingPackage] = useState(false);
   const [previewRevision, setPreviewRevision] = useState(0);
   const [acknowledgedControllerCount, setAcknowledgedControllerCount] = useState<number>();
@@ -168,16 +170,24 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
     setPreviewRevision(current => current + 1);
     setAcknowledgedControllerCount(undefined);
   };
+  const backToDetails = () => {
+    setStagingPackage(false);
+    setStep(1);
+    setPreviewRevision(value => value + 1);
+    setAcknowledgedControllerCount(undefined);
+  };
+  const refreshButton = canManage && <button className="add-node-button" onClick={refreshInventory} disabled={!inventory && !error}><RefreshCw size={16} /> Refresh inventory</button>;
   return <section className="add-node-page animate-fade-in" aria-labelledby="add-node-title">
     <nav className="add-node-breadcrumb" aria-label="Breadcrumb">
       <Link to="/clusters">Cluster</Link><span>/</span>
       <Link to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}>{cluster?.name || 'Cluster nodes'}</Link><span>/</span>
       <span aria-current="page">Add Node</span>
     </nav>
-    <header className="add-node-header">
+    {step === 2 ? <AddNodePreviewHeader id="add-node-title" heading={heading} onBack={backToDetails} actions={refreshButton} />
+      : <header className="add-node-header">
       <div><h1 id="add-node-title">Add Node</h1><p>Add a broker, controller, or separate broker and controller processes to an existing managed Kafka cluster.</p></div>
-      {canManage && <button className="add-node-button" onClick={refreshInventory} disabled={!inventory && !error}><RefreshCw size={16} /> Refresh inventory</button>}
-    </header>
+      {refreshButton}
+    </header>}
     <div className="add-node-notice"><Info size={18} /><span><strong>Add Node readiness.</strong> Enter the host and process settings, review the topology, and run prechecks before deployment.</span></div>
 
     {!canManage ? <div className="add-node-notice error" role="alert"><CircleAlert size={18} /><span>Administrator access is required to prepare a node addition.</span></div>
@@ -185,23 +195,23 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
         : error ? <div className="add-node-notice error" role="alert"><CircleAlert size={18} /><span>{error} Use Refresh inventory to try again.</span></div>
           : !inventory || !cluster ? <div className="add-node-loading" role="status"><Loader2 size={20} className="spin" /> Loading cluster and registered hosts…</div>
             : <>
-              <dl className="add-node-summary">
+              {step === 1 && <dl className="add-node-summary">
                 <div><dt>Cluster</dt><dd>{cluster.name}</dd></div>
                 <div><dt>Kafka</dt><dd>{reported(cluster.kafkaVersion)}</dd></div>
                 <div><dt>Mode</dt><dd>{cluster.mode.toLowerCase() === 'kraft' ? 'KRaft' : cluster.mode}</dd></div>
                 <div><dt>Environment</dt><dd>{reported(cluster.environment)}</dd></div>
-              </dl>
+              </dl>}
               {clusterBlocker && <div className="add-node-notice warning" role="alert"><CircleAlert size={18} /><span>{clusterBlocker}</span></div>}
               {blockingJob && <div className="add-node-notice warning" role="status"><CircleAlert size={18} /><span>A cluster operation is active. <Link to={`/jobs/${blockingJob.id}`}>View job</Link> before preparing another operation.</span></div>}
 
-              <ol className="add-node-steps" aria-label="Add Node steps">
+              {step === 1 && <ol className="add-node-steps" aria-label="Add Node steps">
                 {ADD_NODE_STEPS.map((label, index) => <li key={label} className={index + 1 === step ? 'current' : index + 1 < step ? 'visited' : ''} aria-current={index + 1 === step ? 'step' : undefined}>
                   <span>{index + 1}</span>{label}
                 </li>)}
-              </ol>
+              </ol>}
 
-              <section className="add-node-panel" aria-labelledby="add-node-step-heading">
-                <h2 id="add-node-step-heading" ref={heading} tabIndex={-1}>{ADD_NODE_STEPS[step - 1]}</h2>
+              <section className={step === 2 ? 'cd-layout add-node-preview' : 'add-node-panel'} aria-labelledby={step === 2 ? 'add-node-title' : 'add-node-step-heading'}>
+                {step === 1 && <h2 id="add-node-step-heading" ref={heading} tabIndex={-1}>{ADD_NODE_STEPS[0]}</h2>}
                 {step === 1 && <>
                   <p>Cluster settings are inherited. Selecting a host does not assign it to this cluster.</p>
                   <div className="add-node-fields">
@@ -221,14 +231,18 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                   <AddNodeRolePicker role={role} onChange={selectRole} disabled={!canPreview} />
                   {deploymentSettings && <AddNodeDeploymentSettings value={deploymentSettings} role={role}
                     hostName={selectedHost && (selectedHost.hostname || selectedHost.id)}
-                    hostAddress={selectedHost && hostAddress(selectedHost).split(', ')[0]}
+                    nodeActions={<AddNodePortCheck hostId={hostId} role={role} settings={deploymentSettings}
+                      inherited={inheritedPortSettings(cluster.config)} disabled={!canPreview} onBusy={setCheckingPorts} />}
                     onChange={settings => { setDeploymentSettings(settings); setAcknowledgedControllerCount(undefined); }} disabled={Boolean(clusterBlocker || blockingJob)} />}
                   {!inventory.hosts.some(host => !unavailableReason(host, cluster)) && <div className="add-node-notice warning">No eligible hosts are currently reported. Enroll or release a host in <Link to="/hosts">Hosts</Link>, then refresh inventory.</div>}
                 </>}
 
                 {step === 2 && <>
                   <AddNodePreview host={selectedHost?.hostname || hostId} address={selectedHost && hostAddress(selectedHost)}
-                    role={role} clusterId={reported(cluster.kafkaClusterId)} settings={deploymentSettings} />
+                    role={role} cluster={{ name: cluster.name, id: reported(cluster.kafkaClusterId), version: cluster.kafkaVersion,
+                      mode: cluster.mode, environment: cluster.environment, controllerCount }} settings={deploymentSettings}
+                    inherited={inheritedPortSettings(cluster.config)}
+                    status={readiness.running ? 'RUNNING' : precheckPassed ? 'SUCCESS' : readiness.preview || readiness.error ? 'FAILED' : 'IDLE'} />
                   {confirmationRequired && <div className={canPrecheck ? 'cd-risk-ack-wrapper' : 'add-node-notice warning'}>
                     <span>{!canPrecheck && <>The existing quorum has {controllerCount} {controllerCount === 1 ? 'controller' : 'controllers'} and cannot tolerate the loss of a controller.</>}
                       <label className="cd-risk-ack"><input type="checkbox" checked={acknowledgedControllerCount === controllerCount}
@@ -255,10 +269,10 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                 </>}
 
                 {!canPreview && step > 1 && <div className="add-node-notice warning" role="alert">This selection is no longer available. Return to host selection or refresh inventory.</div>}
-                <footer className="add-node-footer">
+                <footer className={step === 2 ? 'cd-footer-actions' : 'add-node-footer'}>
                   {step === 1 ? <Link className="add-node-button" to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}><ArrowLeft size={16} /> Cancel</Link>
-                    : <button className="add-node-button" onClick={() => { setStagingPackage(false); setStep(1); setPreviewRevision(value => value + 1); setAcknowledgedControllerCount(undefined); }}><ArrowLeft size={16} /> Back</button>}
-                  {step === 1 && <button className="cd-primary-btn" disabled={!canPreview} onClick={() => setStep(2)}>Preview <ArrowRight size={16} /></button>}
+                    : <button className="add-node-button" onClick={backToDetails}><ArrowLeft size={16} /> Back</button>}
+                  {step === 1 && <button className="cd-primary-btn" disabled={!canPreview || checkingPorts} onClick={() => setStep(2)}>Preview <ArrowRight size={16} /></button>}
                 </footer>
               </section>
             </>}

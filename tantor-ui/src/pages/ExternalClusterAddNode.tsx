@@ -1,5 +1,6 @@
+import { AddNodePortCheck } from '../components/AddNodePortCheck';
 import { AddNodePackageStage } from '../components/AddNodePackageStage';
-import { AddNodePreview } from '../components/AddNodePreview';
+import { AddNodePreview, AddNodePreviewHeader } from '../components/AddNodePreview';
 import { AddNodePrecheckStatus } from '../components/AddNodePrecheckStatus';
 import { packageStageAvailable, addNodeSettingsRequest, type DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { useEffect, useRef, useState } from 'react';
@@ -65,6 +66,7 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
   const [hostId, setHostId] = useState('');
   const [enrolling, setEnrolling] = useState(false);
   const [step, setStep] = useState(1);
+  const [checkingPorts, setCheckingPorts] = useState(false);
   const [stagingPackage, setStagingPackage] = useState(false);
   const [role, setRole] = useState<AddNodeRole>('broker');
   const [controllerAccepted, setControllerAccepted] = useState(false);
@@ -183,11 +185,15 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
     finally { if (!abort.signal.aborted) setSubmitting(false); }
   };
   const refresh = () => { invalidate(); setHostIp(''); setInventory(null); setError(''); setHostId(''); setRole('broker'); setStep(1); setRevision(value => value + 1); };
+  const locked = submitting || submissionUnknown || controllerAccepted || Boolean(accepted);
+  const backToDetails = () => { invalidate(); setStep(1); };
+  const refreshButton = canManage && <button className="add-node-button" onClick={refresh} disabled={locked || (!inventory && !error)}><RefreshCw size={16} /> Refresh inventory</button>;
   return <section className="add-node-page animate-fade-in" aria-labelledby="external-add-node-title">
     <nav className="add-node-breadcrumb" aria-label="Breadcrumb"><Link to="/clusters">Cluster</Link><span>/</span><span>{cluster?.name || 'External cluster'}</span><span>/</span><span aria-current="page">Add Node</span></nav>
-    <header className="add-node-header"><div><h1 id="external-add-node-title">Add Node</h1><p>Add Node for an external Kafka cluster.</p></div>
-      {canManage && <button className="add-node-button" onClick={refresh} disabled={submitting || submissionUnknown || controllerAccepted || Boolean(accepted) || (!inventory && !error)}><RefreshCw size={16} /> Refresh inventory</button>}
-    </header>
+    {step === 2 ? <AddNodePreviewHeader id="external-add-node-title" heading={heading} onBack={backToDetails} backDisabled={locked} actions={refreshButton} />
+      : <header className="add-node-header"><div><h1 id="external-add-node-title">Add Node</h1><p>Add Node for an external Kafka cluster.</p></div>
+      {refreshButton}
+    </header>}
     <div className="add-node-notice"><Info size={18} /><span><strong>External Add Node.</strong> The approved Kafka package must be cached on the selected host.</span></div>
     {!canManage ? <p className="add-node-notice error" role="alert">Administrator access is required to prepare a node addition.</p>
       : !clusterId ? <p role="alert">Select an external cluster first.</p>
@@ -195,12 +201,12 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
           : !inventory ? <p className="add-node-loading" role="status"><Loader2 size={18} className="spin" /> Loading external cluster and enrolled hosts…</p>
             : !cluster ? <div className="add-node-notice warning" role="status"><CircleAlert size={18} /><span>This external cluster is not in the current inventory. <Link to="/external-clusters">Connect an external cluster</Link> before preparing Add Node. No cluster was created.</span></div>
               : <>
-                <dl className="add-node-summary"><div><dt>Cluster</dt><dd>{cluster.name}</dd></div><div><dt>Kafka</dt><dd>{cluster.kafkaVersion || 'Not reported'}</dd></div><div><dt>Mode</dt><dd>{cluster.kafkaMode || 'Not reported'}</dd></div><div><dt>Environment</dt><dd>{cluster.environment || 'Not reported'}</dd></div></dl>
+                {step === 1 && <dl className="add-node-summary"><div><dt>Cluster</dt><dd>{cluster.name}</dd></div><div><dt>Kafka</dt><dd>{cluster.kafkaVersion || 'Not reported'}</dd></div><div><dt>Mode</dt><dd>{cluster.kafkaMode || 'Not reported'}</dd></div><div><dt>Environment</dt><dd>{cluster.environment || 'Not reported'}</dd></div></dl>}
                 {!supportedMode && <p className="add-node-notice warning" role="alert">External Add Node currently targets KRaft clusters. The mode must be reported before this preview can continue.</p>}
                 {activeJob && <p className="add-node-notice warning" role="status">A cluster operation is active. <Link to={`/jobs/${encodeURIComponent(activeJob.id)}`}>View job</Link> before preparing another operation.</p>}
-                <ol className="add-node-steps" aria-label="Add Node steps">{ADD_NODE_STEPS.map((label, i) => <li key={label} className={step === i + 1 ? 'current' : step > i + 1 ? 'visited' : ''} aria-current={step === i + 1 ? 'step' : undefined}><span>{i + 1}</span>{label}</li>)}</ol>
-                <section className="add-node-panel" aria-labelledby="external-add-node-step-heading">
-                  <h2 id="external-add-node-step-heading" ref={heading} tabIndex={-1}>{ADD_NODE_STEPS[step - 1]}</h2>
+                {step === 1 && <ol className="add-node-steps" aria-label="Add Node steps">{ADD_NODE_STEPS.map((label, i) => <li key={label} className={step === i + 1 ? 'current' : step > i + 1 ? 'visited' : ''} aria-current={step === i + 1 ? 'step' : undefined}><span>{i + 1}</span>{label}</li>)}</ol>}
+                <section className={step === 2 ? 'cd-layout add-node-preview' : 'add-node-panel'} aria-labelledby={step === 2 ? 'external-add-node-title' : 'external-add-node-step-heading'}>
+                  {step === 1 && <h2 id="external-add-node-step-heading" ref={heading} tabIndex={-1}>{ADD_NODE_STEPS[0]}</h2>}
                   {step === 1 && <>
                     <p>Cluster identity and Kafka version come from the connected external cluster. Selecting a host does not assign it.</p>
                     <div className="add-node-fields"><label>Cluster<input readOnly value={cluster.name} /></label><label>Kafka version<input readOnly value={cluster.kafkaVersion || 'Not reported'} /></label>
@@ -221,6 +227,8 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                     <AddNodeDeploymentSettings value={settings} role={role} disabled={!canNavigate}
                       hostName={host && (host.hostname || host.agentName || host.id)}
                       candidateAddress={host && { registered: registeredAddress(host), value: hostIp, onChange: setHostIp }}
+                      nodeActions={<AddNodePortCheck hostId={hostId} role={role} settings={settings}
+                        external={{ clusterId, hostIp }} disabled={!canNavigate} onBusy={setCheckingPorts} />}
                       onChange={value => { invalidate(); setSettings(value); }}>
                       <label>Approved artifact ID (optional)<input aria-label="Approved artifact ID" value={artifactId} onChange={event => { invalidate(); setArtifactId(event.target.value); }} /></label>
                     </AddNodeDeploymentSettings>
@@ -228,7 +236,10 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                   </>}
                   {step === 2 && <>
                     <AddNodePreview host={host?.hostname || hostId} address={hostIp} role={role}
-                      clusterId={cluster.clusterId || 'Not reported'} settings={settings} artifactId={artifactId} />
+                      cluster={{ name: cluster.name, id: cluster.clusterId || 'Not reported', version: cluster.kafkaVersion,
+                        mode: cluster.kafkaMode, environment: cluster.environment }} settings={settings} artifactId={artifactId}
+                      status={readinessRunning ? 'RUNNING' : (role === 'controller' ? commonFresh : freshPass) ? 'SUCCESS'
+                        : readiness || readinessError ? 'FAILED' : 'IDLE'} />
                     <section className="cd-panel add-node-prerequisites" aria-label="Prerequisites">
                     <div className="cd-panel-title"><h2>Prerequisites</h2>
                     <button className="cd-prereqs-check-btn" disabled={!canNavigate || readinessRunning || stagingPackage || submitting || submissionUnknown || controllerAccepted || Boolean(accepted)} onClick={() => void runChecks()}><ShieldCheck size={16} /> {readinessRunning ? 'Running precheck…' : readiness || readinessError ? 'Run Precheck Again' : 'Run Precheck'}</button></div>
@@ -244,8 +255,8 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                     </section>
                   </>}
                   {!canNavigate && step > 1 && <p className="add-node-notice warning" role="alert">This selection is no longer available. Return to host selection or refresh inventory.</p>}
-                  <footer className="add-node-footer">{step === 1 ? <Link className="add-node-button" to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}><ArrowLeft size={16} /> Cancel</Link> : <button className="add-node-button" disabled={submitting || submissionUnknown || controllerAccepted || Boolean(accepted)} onClick={() => { invalidate(); setStep(1); }}><ArrowLeft size={16} /> Back</button>}
-                    {step === 1 && <button className="cd-primary-btn" disabled={!canNavigate} onClick={() => setStep(2)}>Preview <ArrowRight size={16} /></button>}
+                  <footer className={step === 2 ? 'cd-footer-actions' : 'add-node-footer'}>{step === 1 ? <Link className="add-node-button" to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}><ArrowLeft size={16} /> Cancel</Link> : <button className="add-node-button" disabled={locked} onClick={backToDetails}><ArrowLeft size={16} /> Back</button>}
+                    {step === 1 && <button className="cd-primary-btn" disabled={!canNavigate || checkingPorts} onClick={() => setStep(2)}>Preview <ArrowRight size={16} /></button>}
                   </footer>
                 </section>
               </>}
