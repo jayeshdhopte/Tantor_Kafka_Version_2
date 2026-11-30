@@ -111,3 +111,41 @@
 
 .add-node-deployment-settings { min-width: 0; margin: 24px 0; padding: 20px; border: 1px solid #d0d5dd; border-radius: 12px; }
 .add-node-deployment-settings legend { padding: 0 8px; font-weight: 600; color: #40156b; }
+
+/* Keep action labels and long deployment values inside their controls. */
+.add-node-page .add-node-button,
+.add-node-config-dialog .add-node-button {
+  height: auto;
+  max-width: 100%;
+  min-width: 0;
+  flex-shrink: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  line-height: 1.5;
+}
+.add-node-page .add-node-button > svg,
+.add-node-config-dialog .add-node-button > svg { flex-shrink: 0; }
+.add-node-header > div,
+.add-node-fields > *,
+.add-node-review > *,
+.add-node-panel { min-width: 0; }
+.add-node-header h1 { line-height: 1.3; overflow-wrap: anywhere; }
+.add-node-settings-heading { flex-wrap: wrap; }
+.add-node-settings-heading > p { flex: 1 1 240px; }
+.add-node-fields label { min-width: 0; line-height: 1.5; }
+.add-node-fields small,
+.add-node-review dd,
+.add-node-summary dd,
+.add-node-role strong { overflow-wrap: anywhere; }
+.add-node-role { min-width: 0; }
+.add-node-role > span { align-items: flex-start; flex-wrap: nowrap; }
+.add-node-role input { flex: 0 0 auto; margin-top: 3px; }
+.add-node-table :is(th, td) { line-height: 1.6; }
+.add-node-config-dialog footer { flex-wrap: wrap; }
+@media (max-width: 640px) {
+  .add-node-header > .add-node-button { width: 100%; }
+  .add-node-footer .add-node-button { flex: 1 1 180px; }
+  .add-node-settings-heading .add-node-button { width: 100%; }
+  .add-node-config-dialog footer .add-node-button { flex: 1 1 140px; }
+}

@@ -5,3 +5,8 @@
 .producers-unavailable { display: flex; align-items: flex-start; gap: 12px; margin-top: 20px; padding: 20px; border: 1px solid #e4dcf0; border-radius: 8px; background: #faf8fd; color: var(--text-primary); }
 .producers-unavailable svg { flex-shrink: 0; color: #755098; }
 .producers-unavailable p { margin: 8px 0 0; color: var(--text-secondary); line-height: 1.6; }
+
+.producers-topic-form { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 20px 0; }
+.producers-topic-form input { padding: 12px; border: 1px solid #d9d3e4; border-radius: 8px; font: inherit; min-width: 220px; }
+.producers-topic-form button { padding: 12px 18px; border: 0; border-radius: 8px; background: #40166b; color: white; font: inherit; cursor: pointer; }
+.producers-topic-form button:disabled { opacity: .5; cursor: default; }

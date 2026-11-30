@@ -60,7 +60,7 @@ function SeparateReviewSession({ clusterId, hostId, brokerRack, commonPreview, o
     <button className="add-node-button" onClick={() => { setError(''); setExpired(true); setRevision(value => value + 1); }}>Refresh separate-process plan</button>
     {error ? <p role="alert" className="add-node-remedy">{error}</p> : !review ? <p role="status">Reading the live quorum and planning both process identities…</p> : <>
       <dl className="add-node-review">
-        <dt>Quorum</dt><dd>{review.quorumMode}</dd><dt>Kafka version</dt><dd>{review.kafkaVersion} · inherited by both processes</dd>
+        <dt>Quorum</dt><dd>{review.quorumMode}</dd><dt>Kafka version</dt><dd>{review.kafkaVersion} · default for both processes</dd>
         <dt>Kafka cluster ID</dt><dd><code>{review.kafkaClusterId}</code></dd><dt>Broker rack</dt><dd>{review.brokerRack || 'Not specified'} · still requires live validation</dd>
         <dt>Impact</dt><dd>{review.maintenanceRequired ? 'Static script plan: planned broker/controller downtime; maintenance acknowledgement required.' : review.quorumMode === 'DYNAMIC' ? 'Observer admission, then broker start. Existing services remain running.' : 'Quorum mode unknown; no workflow selected.'}</dd>
       </dl>

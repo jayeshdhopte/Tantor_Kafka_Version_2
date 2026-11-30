@@ -27,16 +27,18 @@ test('Producers is alongside Consumers for internal and external clusters; ACLs 
   }
 });
 
-test('Producers page renders an honest unavailable state without a fake discovery request', () => {
+test('Producers page uses the topic discovery view instead of a permanent unavailable message', () => {
   const page = readFileSync(new URL('../src/pages/Producers.tsx', import.meta.url), 'utf8');
   const compiled = ts.transpileModule(page, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-  const context = vm.createContext({ exports: {}, require: name => name.endsWith('.css') ? {} : require(name) });
+  const states = ['', {cluster: '', topic: ''}];
+  const context = vm.createContext({ exports: {}, require: name => name.endsWith('.css') ? {} : name === 'react' ? {...React, useState: () => [states.shift(), () => {}]} : name === 'react-router-dom' ? { useParams: () => ({id:'cluster-1'}) } : name === './TopicDetails' ? {TopicProducers: () => null} : require(name) });
   vm.runInContext(compiled, context);
   const html = renderToStaticMarkup(React.createElement(context.exports.Producers));
-  assert.match(html, /Producer information is unavailable/);
-  assert.match(html, /role="status"/);
-  assert.doesNotMatch(html, /No producers found/);
-  assert.ok(!page.includes('fetch('));
+  assert.match(html, /Topic name/);
+  assert.match(html, /View producers/);
+  assert.doesNotMatch(html, /Producer discovery is not available in this build/);
+  assert.ok(page.includes('<TopicProducers'));
+  assert.ok(page.includes('encodeURIComponent(topic)'));
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.ok(app.includes('path="producers" element={<Producers />}'));
 });

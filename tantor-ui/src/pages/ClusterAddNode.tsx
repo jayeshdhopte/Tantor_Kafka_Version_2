@@ -195,7 +195,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
               <section className="add-node-panel" aria-labelledby="add-node-step-heading">
                 <h2 id="add-node-step-heading" ref={heading} tabIndex={-1}>{['Select a registered host', 'Common readiness checks', 'Choose the Kafka process layout', 'Review selected layout'][step - 1]}</h2>
                 {step === 1 && <>
-                  <p>Cluster settings are inherited. Selecting a host does not assign it to this cluster.</p>
+                  <p>Default cluster settings are used. Selecting a host does not assign it to this cluster.</p>
                   <div className="add-node-fields">
                     <label>Cluster<input readOnly value={cluster.name} /></label>
                     <label>Kafka version<input readOnly value={reported(cluster.kafkaVersion)} /></label>
@@ -211,14 +211,14 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                   <button type="button" className="add-node-button" disabled={Boolean(clusterBlocker || blockingJob)} onClick={() => setEnrollOpen(true)}>+ Add host</button>
                   {deploymentSettings && <AddNodeDeploymentSettings value={deploymentSettings} onChange={setDeploymentSettings} disabled={Boolean(clusterBlocker || blockingJob)} />}
                   {!inventory.hosts.some(host => !unavailableReason(host, cluster)) && <div className="add-node-notice warning">No eligible hosts are currently reported. Enroll or release a host in <Link to="/hosts">Hosts</Link>, then refresh inventory.</div>}
-                  <details className="add-node-identity"><summary>Inherited Kafka identity</summary><code>{reported(cluster.kafkaClusterId)}</code><p>This is the Kafka cluster ID. Node IDs have not been allocated.</p></details>
+                  <details className="add-node-identity"><summary>Default Kafka identity</summary><code>{reported(cluster.kafkaClusterId)}</code><p>This is the Kafka cluster ID. Node IDs have not been allocated.</p></details>
                 </>}
 
                 {step === 2 && <>
                   <p>{selectedHost?.hostname || hostId} · Read-only backend and agent observations. Failed, unknown or missing checks block continuation.</p>
                   {readiness.error && <div className="add-node-notice error" role="alert">{readiness.error} Rerun checks after resolving the issue.</div>}
                   {readiness.preview && <p role="status">Preview: {readiness.expired ? 'Expired' : readiness.preview.status}. Valid until {new Date(readiness.preview.expiresAt).toLocaleTimeString()}. Results are invalidated by changes to the host or cluster context.</p>}
-                  {readiness.preview && <details className="add-node-identity"><summary>Inherited broker inspection inputs</summary><dl className="add-node-review">
+                  {readiness.preview && <details className="add-node-identity"><summary>Default broker inspection inputs</summary><dl className="add-node-review">
                     <dt>Runtime user</dt><dd>{reported(readiness.preview.brokerPlan.runtimeUser)}</dd>
                     <dt>Data paths</dt><dd>{evidence(readiness.preview.brokerPlan.dataPaths)}</dd>
                     <dt>Metadata path</dt><dd>{readiness.preview.brokerPlan.metadataPath ? reported(readiness.preview.brokerPlan.metadataPath) : 'Kafka default: first data path'}</dd>
@@ -256,16 +256,16 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
 
                 {step === 4 && <>
                   {role === 'separate' ? <SeparateProcessAdditionPlanReview clusterId={clusterId} hostId={hostId} brokerRack={brokerRack} commonPreview={readiness.preview} onRefreshCommon={() => void readiness.run()} commonRunning={readiness.running} commonError={readiness.error} /> : role === 'controller' ? <ControllerAdditionPlanReview clusterId={clusterId} hostId={hostId} commonPreview={readiness.preview} onRefreshCommon={() => void readiness.run()} commonRunning={readiness.running} commonError={readiness.error} /> : <>
-                  <p>Review the selected host, inherited settings and proposed broker plan.</p>
+                  <p>Review the selected host, default settings and proposed broker plan.</p>
                   <dl className="add-node-review">
                     <dt>Cluster</dt><dd>{cluster.name}</dd>
                     <dt>Target host</dt><dd>{selectedHost?.hostname || hostId}<small>{selectedHost ? hostAddress(selectedHost) : 'No host selected'}</small></dd>
                     <dt>Process layout</dt><dd>Broker · one process</dd>
                     <dt>Broker rack</dt><dd>{brokerRack || 'Not configured'}</dd>
-                    <dt>Kafka version</dt><dd>{reported(cluster.kafkaVersion)} · inherited</dd>
+                    <dt>Kafka version</dt><dd>{reported(cluster.kafkaVersion)} · default</dd>
                     <dt>Kafka cluster ID</dt><dd><code>{reported(cluster.kafkaClusterId)}</code></dd>
                     <dt>Kafka node ID</dt><dd>Not allocated · will be reserved by the backend during deployment</dd>
-                    <dt>Broker port</dt><dd>{reported(cluster.config?.listener_port)} · inherited configuration</dd>
+                    <dt>Broker port</dt><dd>{reported(cluster.config?.listener_port)} · default configuration</dd>
                     <dt>Preview data paths</dt><dd>{evidence(readiness.preview?.brokerPlan.dataPaths)}</dd>
                     <dt>Final configuration</dt><dd>The proposed plan remains subject to final validation and atomic reservation before execution.</dd>
                     <dt>Readiness</dt><dd><span className="add-node-badge">{readiness.commonPassed && readiness.brokerPassed ? 'Preview checks passed' : 'Checks expired or blocked'}</span></dd>

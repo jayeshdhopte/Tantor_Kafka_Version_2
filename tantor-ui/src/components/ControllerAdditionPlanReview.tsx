@@ -51,7 +51,7 @@ function ControllerReviewSession({ clusterId, hostId, commonPreview, onRefreshCo
     <button className="add-node-button" onClick={() => { setError(''); setExpired(true); setRevision(v => v + 1); }}>Refresh controller plan</button>
     {error ? <p role="alert" className="add-node-remedy">{error}</p> : !review ? <p role="status">Reading the live quorum and registered service inventory…</p> : <>
       <dl className="add-node-review">
-        <dt>Quorum</dt><dd>{review.quorumMode}</dd><dt>Kafka version</dt><dd>{review.kafkaVersion} · inherited</dd>
+        <dt>Quorum</dt><dd>{review.quorumMode}</dd><dt>Kafka version</dt><dd>{review.kafkaVersion} · default</dd>
         <dt>Kafka cluster ID</dt><dd><code>{review.kafkaClusterId}</code></dd>
         <dt>Proposed controller ID</dt><dd>{review.proposedControllerId ?? 'Unavailable'} · not reserved</dd>
         <dt>Impact</dt><dd>{review.maintenanceRequired ? 'Planned broker/controller downtime using the static maintenance workflow.' : review.quorumMode === 'DYNAMIC' ? 'Observer catch-up and voter admission; existing nodes remain running.' : 'Unknown quorum mode; no execution path selected.'}</dd>
