@@ -30,6 +30,8 @@ type separateExecutor struct {
 	failTargetHealth       bool
 	cancelTarget           context.CancelFunc
 	defaultVersion         string
+	targetVersion          string
+	originalVersion        string
 	failRecovery           bool
 	workRemoved            bool
 }
@@ -42,6 +44,15 @@ func (f *separateExecutor) Run(_ context.Context, cmd string, args ...string) (s
 		return "openjdk 17.0.21", "", nil
 	}
 	if strings.HasSuffix(cmd, "/bin/java") {
+		if cmd == "/old/bin/java" || strings.HasPrefix(cmd, "/original-") {
+			if f.originalVersion != "" {
+				return "openjdk " + f.originalVersion, "", nil
+			}
+			return "openjdk 17.0.21", "", nil
+		}
+		if f.targetVersion != "" {
+			return "openjdk " + f.targetVersion, "", nil
+		}
 		return "openjdk 21.0.13", "", nil
 	}
 	if strings.HasSuffix(cmd, "kafka-topics.sh") {
@@ -179,6 +190,24 @@ func TestControllerPrecheckFailureDoesNotStopServicesOrSwitchJava(t *testing.T) 
 	}
 }
 
+func TestUpgradePolicyChecksActualKafkaRuntimeBeforeMutation(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux task")
+	}
+	for _, versions := range [][2]string{{"25.0.5", "21.0.13"}, {"17.0.21", "25.0.5"}} {
+		f := &separateExecutor{current: "/old/bin/java", originalVersion: versions[0], active: map[string]bool{"broker.service": true}}
+		task := &api.Task{Checksum: strings.Repeat("a", 64), Parameters: map[string]string{
+			"artifact_id": "00000000-0000-4000-8000-000000000001", "target_version": versions[1], "parcel_dir": "/srv/tantor/parcels",
+			"service_name": "broker", "service_role": "broker", "kafka_home": "/opt/kafka", "health_endpoint": "127.0.0.1:9092",
+		}}
+		var logs strings.Builder
+		err := Run(context.Background(), f, task, &logs)
+		if err == nil || !strings.Contains(err.Error(), "unsupported Java upgrade for broker.service") || len(f.calls) != 0 || !f.active["broker.service"] || f.current != "/old/bin/java" {
+			t.Fatalf("unsafe Kafka runtime transition was not rejected before changes: %v %v", err, f.calls)
+		}
+	}
+}
+
 func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		t.Skip("Linux isolated archive fixture requires root")
@@ -201,8 +230,15 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 		{"pinned services health failure rollback", true, false, false},
 		{"pinned services default already target", true, false, false},
 		{"pinned services rollback unverified", true, true, false},
+		{"four-part patch upgrade", true, false, false},
+		{"four-part patch rollback", true, true, false},
+		{"shared host different system Java", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			version := "21.0.13"
+			if strings.HasPrefix(tc.name, "four-part patch") {
+				version = "17.0.21.1"
+			}
 			work, err := os.MkdirTemp("/usr/lib/jvm", ".tantor-java-")
 			if err != nil {
 				t.Fatal(err)
@@ -216,7 +252,7 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 				name, body string
 				mode       int64
 			}{
-				{"jdk/release", fmt.Sprintf("JAVA_VERSION=\"21.0.13\"\nOS_NAME=\"Linux\"\nOS_ARCH=\"%s\"\n", arch), 0644},
+				{"jdk/release", fmt.Sprintf("JAVA_VERSION=\"%s\"\nOS_NAME=\"Linux\"\nOS_ARCH=\"%s\"\n", version, arch), 0644},
 				{"jdk/bin/java", "fixture", 0755},
 			} {
 				if err := tw.WriteHeader(&tar.Header{Name: file.name, Mode: file.mode, Size: int64(len(file.body)), Typeflag: tar.TypeReg}); err != nil {
@@ -229,6 +265,20 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 			_ = tw.Close()
 			_ = gz.Close()
 			f := &separateExecutor{work: work, current: "/old/bin/java", archive: buffer.Bytes(), active: map[string]bool{"broker.service": true, "controller.service": tc.controller}, failStart: tc.fail, unrelated: tc.unrelated}
+			f.targetVersion = version
+			if tc.name == "shared host different system Java" {
+				f.defaultVersion = "25.0.5"
+			}
+			if InspectArchive(filepath.Join(work, "nonexistent"), version) == nil {
+				t.Fatal("missing archive accepted")
+			}
+			archivePath := filepath.Join(work, "fixture.tar.gz")
+			if err := os.WriteFile(archivePath, f.archive, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := InspectArchive(archivePath, version+".9"); err == nil {
+				t.Fatal("mislabeled archive accepted")
+			}
 			if strings.HasPrefix(tc.name, "pinned services") || tc.unrelated {
 				f.pinned = map[string]string{"/proc/101/exe": "/original-broker-jdk/bin/java", "/proc/102/exe": "/original-controller-jdk/bin/java"}
 			}
@@ -244,7 +294,7 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 			}
 			encoded, _ := json.Marshal(pair())
 			task := &api.Task{Checksum: fmt.Sprintf("%x", sha256.Sum256(f.archive)), Parameters: map[string]string{
-				"artifact_id": "00000000-0000-4000-8000-000000000001", "target_version": "21.0.13", "parcel_dir": "/srv/tantor/parcels", "service_name": "broker", "service_role": "broker", "kafka_home": "/opt/kafka", "health_endpoint": "127.0.0.1:9092", "separate_services": string(encoded),
+				"artifact_id": "00000000-0000-4000-8000-000000000001", "target_version": version, "parcel_dir": "/srv/tantor/parcels", "service_name": "broker", "service_role": "broker", "kafka_home": "/opt/kafka", "health_endpoint": "127.0.0.1:9092", "separate_services": string(encoded),
 			}}
 			combined := strings.HasPrefix(tc.name, "combined service")
 			if combined {

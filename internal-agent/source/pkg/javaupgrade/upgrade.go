@@ -28,7 +28,8 @@ type Executor interface {
 }
 
 var javaUpgradeLock sync.Mutex
-var javaVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+var javaVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$`)
+var javaReportPattern = regexp.MustCompile(`^(?:openjdk|java) ([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:\s|$)`)
 var javaArtifactPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 var javaChecksumPattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
@@ -116,6 +117,15 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 			}
 			previousJVMs[service.Name] = binary
 			fmt.Fprintf(log, "Captured original JVM for %s: %s\n", service.Name, binary)
+			report, stderr, reportErr := executor.Run(ctx, binary, "--version")
+			match := javaReportPattern.FindStringSubmatch(strings.TrimSpace(report + "\n" + stderr))
+			if reportErr != nil || len(match) != 2 {
+				return fmt.Errorf("cannot verify original Java version for %s at %s", service.Name, binary)
+			}
+			if match[1] != version && !Allowed(match[1], version) {
+				return fmt.Errorf("unsupported Java upgrade for %s from %s to %s", service.Name, match[1], version)
+			}
+			fmt.Fprintf(log, "Original Java version for %s: %s\n", service.Name, match[1])
 			activeUnits = append(activeUnits, service)
 		}
 	}
@@ -159,7 +169,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 		return err
 	}
 	oldReport, _, reportErr := executor.Run(ctx, javaLink, "--version")
-	oldMatch := regexp.MustCompile(`^(?:openjdk|java) ([0-9]+\.[0-9]+\.[0-9]+)(?:\s|$)`).FindStringSubmatch(oldReport)
+	oldMatch := javaReportPattern.FindStringSubmatch(strings.TrimSpace(oldReport))
 	if reportErr != nil || len(oldMatch) != 2 {
 		return fmt.Errorf("current VM Java version could not be verified")
 	}
@@ -177,7 +187,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 		fmt.Fprintf(log, "VM default Java is already %s. Kafka service state preserved.\n", version)
 		return nil
 	}
-	if oldVersion != version && !Allowed(oldVersion, version) {
+	if (changeDefault || !active) && oldVersion != version && !Allowed(oldVersion, version) {
 		return fmt.Errorf("unsupported Java upgrade from %s to %s", oldVersion, version)
 	}
 	work, err := run(ctx, "mktemp", "-d", "/usr/lib/jvm/.tantor-java-XXXXXXXX")
@@ -494,6 +504,12 @@ func InspectArchive(path, version string) error {
 	return nil
 }
 
+// ValidVersion accepts exact numeric release versions, including vendor patch releases.
+// Archive metadata and the extracted executable must still report this exact value.
+func ValidVersion(version string) bool {
+	return javaVersionPattern.MatchString(version)
+}
+
 func Allowed(oldVersion, target string) bool {
 	if !javaVersionPattern.MatchString(oldVersion) || !javaVersionPattern.MatchString(target) {
 		return false
@@ -502,9 +518,16 @@ func Allowed(oldVersion, target string) bool {
 	if old[0] == "17" && next[0] == "25" {
 		return false
 	}
-	for i := range old {
-		x, err1 := strconv.Atoi(old[i])
-		y, err2 := strconv.Atoi(next[i])
+	for i := 0; i < 4; i++ {
+		a, b := "0", "0"
+		if i < len(old) {
+			a = old[i]
+		}
+		if i < len(next) {
+			b = next[i]
+		}
+		x, err1 := strconv.Atoi(a)
+		y, err2 := strconv.Atoi(b)
 		if err1 != nil || err2 != nil {
 			return false
 		}

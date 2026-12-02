@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.translab.tantor.server.domain.*;
 import io.translab.tantor.server.repository.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -53,13 +55,21 @@ class JavaUpgradeJobHandlerTest {
     private final JavaUpgradeJobHandler handler = new JavaUpgradeJobHandler(
             jobs, clusters, hosts, assignments, tasks, parcels, catalog, hostStatus, json, transactions, awaiter, externalJava);
 
-    @Test
-    void submitsCatalogBoundTaskAndStopsAfterAgentFailure() {
+    @ParameterizedTest
+    @ValueSource(strings = {"17.0", "17.0.21.1.2", "17.0.21-ea", "17.0.21;id"})
+    void rejectsInvalidVersionsBeforeScheduling(String version) {
+        assertThatThrownBy(() -> handler.schedule(UUID.randomUUID(), UUID.randomUUID(), List.of("broker-1"), version))
+                .isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(jobs, tasks, catalog);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"21.0.13", "17.0.21.1"})
+    void submitsCatalogBoundTaskAndStopsAfterAgentFailure(String version) {
         UUID clusterId = UUID.randomUUID();
         UUID artifactId = UUID.randomUUID();
         UUID jobId = UUID.randomUUID();
         UUID taskId = UUID.randomUUID();
-        String version = "21.0.13";
         String checksum = "b".repeat(64);
 
         Cluster cluster = new Cluster();

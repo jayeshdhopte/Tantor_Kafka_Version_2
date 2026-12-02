@@ -56,6 +56,25 @@ func javaFixture(t *testing.T) (RuntimeConfig, DiscoveredCluster, managedTask) {
 	task := managedTask{ID: "00000000-0000-4000-8000-000000000001", Command: "STAGE_JAVA", Parameters: map[string]string{"node_id": "7", "kafka_cluster_id": "cluster-test", "config_path": path, "service_name": "custom-broker.service", "artifact_id": "00000000-0000-4000-8000-000000000002", "target_version": "21.0.13", "checksum": strings.Repeat("a", 64), "parcel_dir": filepath.Join(dir, "parcels")}}
 	return RuntimeConfig{EnableTasks: true, AuthType: "bearer", AllowConfigWrite: true, AllowServiceRestart: true, AllowedServices: []string{"custom-broker.service"}}, record, task
 }
+
+func TestJavaTargetAcceptsExactPatchVersion(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("Java tasks require root")
+	}
+	cfg, record, task := javaFixture(t)
+	for _, version := range []string{"17.0.21", "17.0.21.1", "21.0.13"} {
+		task.Parameters["target_version"] = version
+		if _, err := javaTargetParameters(cfg, record, []DiscoveredCluster{record}, task); err != nil {
+			t.Fatalf("%s: %v", version, err)
+		}
+	}
+	for _, version := range []string{"17.0.21.1.2", "17.0.21;id", "17.0.21-ea"} {
+		task.Parameters["target_version"] = version
+		if _, err := javaTargetParameters(cfg, record, []DiscoveredCluster{record}, task); err == nil {
+			t.Fatalf("invalid version accepted: %q", version)
+		}
+	}
+}
 func TestJavaListenerUsesLocalRoleAndRejectsSecureOnly(t *testing.T) {
 	props := map[string]string{"listeners": "BROKER://:9092,CONTROLLER://:9093", "controller.listener.names": "CONTROLLER", "listener.security.protocol.map": "BROKER:PLAINTEXT,CONTROLLER:PLAINTEXT"}
 	for role, want := range map[string]string{"broker": "127.0.0.1:9092", "broker_controller": "127.0.0.1:9092", "controller": "127.0.0.1:9093"} {

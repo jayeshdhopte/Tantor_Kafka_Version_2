@@ -13,7 +13,10 @@ func TestVersionAndArtifactGuards(t *testing.T) {
 	for _, pair := range []struct {
 		old, target string
 		allow       bool
-	}{{"17.0.21", "21.0.13", true}, {"21.0.13", "25.0.5", true}, {"17.0.21", "25.0.5", false}, {"21.0.13", "17.0.21", false}, {"21.0.13", "21.0.13", false}} {
+	}{{"17.0.21", "21.0.13", true}, {"21.0.13", "25.0.5", true}, {"17.0.21", "25.0.5", false}, {"21.0.13", "17.0.21", false}, {"21.0.13", "21.0.13", false},
+		{"17.0.21", "17.0.21.1", true}, {"17.0.21.1", "17.0.21", false}, {"17.0.21.1", "17.0.21.2", true},
+		{"17.0.21.1", "21.0.13", true}, {"17.0.21.1", "25.0.5", false}, {"17.0.21", "17.0.21.0", false},
+		{"17.0.21.1", "17.0.21.1", false}, {"17.0.21.2", "17.0.21.1", false}} {
 		if Allowed(pair.old, pair.target) != pair.allow {
 			t.Fatalf("bad policy %v", pair)
 		}
@@ -28,6 +31,19 @@ func TestVersionAndArtifactGuards(t *testing.T) {
 	}
 	if err := RunDiscoveredService(context.Background(), nil, &api.Task{Parameters: map[string]string{"service_name": "different"}}, &strings.Builder{}, "custom.service"); err == nil {
 		t.Fatal("unbound service accepted")
+	}
+}
+
+func TestExactJavaVersionValidation(t *testing.T) {
+	for _, version := range []string{"17.0.21", "17.0.21.1", "21.0.13"} {
+		if !ValidVersion(version) {
+			t.Fatalf("valid release rejected: %s", version)
+		}
+	}
+	for _, version := range []string{"", "17", "17.0", "17.0.21.1.2", "17.0.21-ea", "17.0.21;id", "17.0.21\n"} {
+		if ValidVersion(version) {
+			t.Fatalf("invalid release accepted: %q", version)
+		}
 	}
 }
 
