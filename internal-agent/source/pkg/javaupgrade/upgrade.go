@@ -123,8 +123,12 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	if err != nil {
 		return err
 	}
-	if err := rejectUnrelatedJava(processes, allowedPIDs); err != nil {
-		return err
+	// A shared host must not have its global Java default changed. Pin only
+	// the selected Kafka units instead; unrelated JVMs and their next starts
+	// retain the existing system default and service configuration.
+	changeDefault := rejectUnrelatedJava(processes, allowedPIDs) == nil
+	if !changeDefault {
+		fmt.Fprintln(log, "Other Java processes detected; upgrading selected Kafka services only and preserving the system Java default")
 	}
 	active := len(activeUnits) > 0
 	probeService := func(c context.Context, service ServiceTarget) error { return probeKafkaService(c, executor, service) }
@@ -164,7 +168,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	for _, binary := range previousJVMs {
 		runtimeMatchesDefault = runtimeMatchesDefault && binary == previousReal
 	}
-	if oldVersion == version && runtimeMatchesDefault {
+	if changeDefault && oldVersion == version && runtimeMatchesDefault {
 		if active {
 			if err := waitAll(ctx, previousReal); err != nil {
 				return err
@@ -239,7 +243,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 		return captureErr
 	}
 	runtimeChanged := false
-	switched, stopped := false, false
+	switched, stopped, defaultSwitched := false, false, false
 	defer func() {
 		if err == nil || (!switched && !stopped) {
 			return
@@ -255,6 +259,8 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 					recovery = append(recovery, x.Error())
 				}
 			}
+		}
+		if defaultSwitched {
 			if x := switchJavaLink(recoverCtx, run, previous); x != nil {
 				recovery = append(recovery, x.Error())
 				keepWork = true
@@ -308,20 +314,25 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	if err != nil {
 		return err
 	}
-	if err = rejectUnrelatedJava(processes, map[string]bool{}); err != nil {
-		return err
+	if changeDefault {
+		if err = rejectUnrelatedJava(processes, map[string]bool{}); err != nil {
+			return err
+		}
 	}
 	current, err := run(ctx, "readlink", "--", javaLink)
 	if err != nil || current != previous {
 		return fmt.Errorf("Java default changed during the upgrade")
 	}
 	switched = true
-	if err = switchJavaLink(ctx, run, binary); err != nil {
-		return err
-	}
-	resolved, err := run(ctx, "readlink", "-f", "--", javaLink)
-	if err != nil || resolved != binary {
-		return fmt.Errorf("Java default does not point to the target JDK")
+	if changeDefault {
+		defaultSwitched = true
+		if err = switchJavaLink(ctx, run, binary); err != nil {
+			return err
+		}
+		resolved, resolveErr := run(ctx, "readlink", "-f", "--", javaLink)
+		if resolveErr != nil || resolved != binary {
+			return fmt.Errorf("Java default does not point to the target JDK")
+		}
 	}
 	runtimeChanged = true
 	if err = applyRuntimeOverrides(ctx, run, runtimeSaved, jdk); err != nil {
@@ -342,7 +353,11 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 		fmt.Fprintln(log, "Kafka remains stopped. Verify the running JVM after the next start.")
 	}
 	keepWork = true
-	fmt.Fprintf(log, "VM default Java switched from %s to %s\n", previousReal, binary)
+	if changeDefault {
+		fmt.Fprintf(log, "VM default Java switched from %s to %s\n", previousReal, binary)
+	} else {
+		fmt.Fprintf(log, "Selected Kafka services upgraded; system Java default remains %s\n", previousReal)
+	}
 	return nil
 }
 

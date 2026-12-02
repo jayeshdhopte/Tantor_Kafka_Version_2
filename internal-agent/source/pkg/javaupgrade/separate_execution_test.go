@@ -88,7 +88,7 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 		if args[0] == "start" && f.failRecovery && f.current == "/old/bin/java" {
 			return "", "", fmt.Errorf("injected recovery start failure")
 		}
-		if args[0] == "start" && unit == "broker.service" && f.failStart && f.current != "/old/bin/java" {
+		if args[0] == "start" && unit == "broker.service" && f.failStart && (f.current != "/old/bin/java" || f.runtimeTarget != "") {
 			f.failStart = false
 			return "", "", fmt.Errorf("injected target start failure")
 		}
@@ -188,7 +188,12 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 		controller, fail, unrelated bool
 	}{
 		{"both services", true, false, false}, {"controller originally stopped", false, false, false},
-		{"target startup failure restores both", true, true, false}, {"Elasticsearch remains blocked", true, false, true},
+		{"target startup failure restores both", true, true, false}, {"shared host service-only upgrade", true, false, true},
+		{"shared host startup rollback", true, true, true},
+		{"shared host health rollback", true, false, true},
+		{"combined service shared host", false, false, true},
+		{"broker only shared host", false, false, true},
+		{"controller only shared host", false, false, true},
 		{"combined service regression", false, false, false},
 		{"broker only", false, false, false}, {"controller only", false, false, false},
 		{"pinned services upgrade", true, false, false},
@@ -224,7 +229,7 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 			_ = tw.Close()
 			_ = gz.Close()
 			f := &separateExecutor{work: work, current: "/old/bin/java", archive: buffer.Bytes(), active: map[string]bool{"broker.service": true, "controller.service": tc.controller}, failStart: tc.fail, unrelated: tc.unrelated}
-			if strings.HasPrefix(tc.name, "pinned services") {
+			if strings.HasPrefix(tc.name, "pinned services") || tc.unrelated {
 				f.pinned = map[string]string{"/proc/101/exe": "/original-broker-jdk/bin/java", "/proc/102/exe": "/original-controller-jdk/bin/java"}
 			}
 			f.failRecovery = tc.name == "pinned services rollback unverified"
@@ -233,7 +238,7 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 			if tc.name == "pinned services default already target" {
 				f.defaultVersion = "21.0.13"
 			}
-			healthFailure := tc.name == "pinned services health failure rollback"
+			healthFailure := tc.name == "pinned services health failure rollback" || tc.name == "shared host health rollback"
 			if healthFailure {
 				f.failTargetHealth, f.cancelTarget = true, cancel
 			}
@@ -241,18 +246,18 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 			task := &api.Task{Checksum: fmt.Sprintf("%x", sha256.Sum256(f.archive)), Parameters: map[string]string{
 				"artifact_id": "00000000-0000-4000-8000-000000000001", "target_version": "21.0.13", "parcel_dir": "/srv/tantor/parcels", "service_name": "broker", "service_role": "broker", "kafka_home": "/opt/kafka", "health_endpoint": "127.0.0.1:9092", "separate_services": string(encoded),
 			}}
-			combined := tc.name == "combined service regression"
+			combined := strings.HasPrefix(tc.name, "combined service")
 			if combined {
 				f.active = map[string]bool{"kafka.service": true}
 				delete(task.Parameters, "separate_services")
 				task.Parameters["service_name"] = "kafka"
 				task.Parameters["service_role"] = "broker_controller"
 			}
-			standalone := tc.name == "broker only" || tc.name == "controller only"
+			standalone := strings.HasPrefix(tc.name, "broker only") || strings.HasPrefix(tc.name, "controller only")
 			standaloneUnit := "broker.service"
 			if standalone {
 				role := "broker"
-				if tc.name == "controller only" {
+				if strings.HasPrefix(tc.name, "controller only") {
 					role = "controller"
 					standaloneUnit = "controller.service"
 				}
@@ -270,10 +275,9 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 				return
 			}
 			if tc.unrelated {
-				if err == nil || !strings.Contains(err.Error(), "1734") || len(f.calls) != 0 {
-					t.Fatalf("unrelated process bypassed: %v %v", err, f.calls)
+				if f.current != "/old/bin/java" || f.pending != "" || !strings.Contains(log.String(), "preserving the system Java default") {
+					t.Fatalf("shared host default must remain untouched: %v %s", err, log.String())
 				}
-				return
 			}
 			if tc.fail || healthFailure {
 				if err == nil || f.current != "/old/bin/java" || !strings.Contains(log.String(), "Restored previous") {
@@ -282,7 +286,7 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 				if f.pinned != nil && (!strings.Contains(log.String(), "Verified restored JVM and Kafka health for broker.service: /original-broker-jdk/bin/java") || !strings.Contains(log.String(), "Verified restored JVM and Kafka health for controller.service: /original-controller-jdk/bin/java")) {
 					t.Fatalf("rollback did not verify each original pinned runtime: %s", log.String())
 				}
-			} else if err != nil || f.current != filepath.Join(work, "jdk", "bin", "java") {
+			} else if err != nil || (!tc.unrelated && f.current != filepath.Join(work, "jdk", "bin", "java")) || f.runtimeTarget != filepath.Join(work, "jdk") {
 				t.Fatalf("upgrade failed: %v %s", err, log.String())
 			}
 			if standalone && !f.active[standaloneUnit] || combined && !f.active["kafka.service"] || !standalone && !combined && (!f.active["broker.service"] || f.active["controller.service"] != tc.controller) {
