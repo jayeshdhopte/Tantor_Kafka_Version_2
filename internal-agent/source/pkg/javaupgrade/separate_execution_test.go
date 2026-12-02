@@ -25,10 +25,20 @@ type separateExecutor struct {
 	active                 map[string]bool
 	calls                  []string
 	failStart, unrelated   bool
+	pinned                 map[string]string
+	runtimeTarget          string
+	failTargetHealth       bool
+	cancelTarget           context.CancelFunc
+	defaultVersion         string
+	failRecovery           bool
+	workRemoved            bool
 }
 
 func (f *separateExecutor) Run(_ context.Context, cmd string, args ...string) (string, string, error) {
 	if cmd == "/usr/bin/java" {
+		if f.defaultVersion != "" {
+			return "openjdk " + f.defaultVersion, "", nil
+		}
 		return "openjdk 17.0.21", "", nil
 	}
 	if strings.HasSuffix(cmd, "/bin/java") {
@@ -38,6 +48,12 @@ func (f *separateExecutor) Run(_ context.Context, cmd string, args ...string) (s
 		return "", "", nil
 	}
 	if strings.HasSuffix(cmd, "kafka-metadata-quorum.sh") {
+		if f.failTargetHealth && f.runtimeTarget != "" {
+			if f.cancelTarget != nil {
+				f.cancelTarget()
+			}
+			return "", "", fmt.Errorf("injected target quorum failure")
+		}
 		return "LeaderId: 1\nCurrentVoters: [1]", "", nil
 	}
 	return "", "", fmt.Errorf("unexpected command %s", cmd)
@@ -45,6 +61,9 @@ func (f *separateExecutor) Run(_ context.Context, cmd string, args ...string) (s
 func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string) (string, string, error) {
 	switch cmd {
 	case "systemctl":
+		if args[0] == "daemon-reload" {
+			return "", "", nil
+		}
 		unit := args[len(args)-1]
 		if args[0] == "show" {
 			switch args[1] {
@@ -66,6 +85,9 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 			}
 		}
 		f.calls = append(f.calls, args[0]+" "+unit)
+		if args[0] == "start" && f.failRecovery && f.current == "/old/bin/java" {
+			return "", "", fmt.Errorf("injected recovery start failure")
+		}
 		if args[0] == "start" && unit == "broker.service" && f.failStart && f.current != "/old/bin/java" {
 			f.failStart = false
 			return "", "", fmt.Errorf("injected target start failure")
@@ -88,6 +110,12 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 		}
 		return text, "", nil
 	case "readlink":
+		if path := args[len(args)-1]; strings.HasPrefix(path, "/proc/") && f.pinned != nil {
+			if f.runtimeTarget != "" {
+				return filepath.Join(f.runtimeTarget, "bin", "java"), "", nil
+			}
+			return f.pinned[path], "", nil
+		}
 		return f.current, "", nil
 	case "mktemp":
 		if strings.HasPrefix(args[len(args)-1], "/usr/bin/") {
@@ -95,6 +123,20 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 		}
 		return f.work, "", nil
 	case "install":
+		if strings.HasPrefix(args[len(args)-1], "/etc/systemd/") {
+			if strings.HasSuffix(args[len(args)-1], ".conf.env") {
+				data, err := os.ReadFile(args[len(args)-2])
+				if err != nil {
+					return "", "", err
+				}
+				for _, line := range strings.Split(string(data), "\n") {
+					if strings.HasPrefix(line, "JAVA_HOME=") {
+						f.runtimeTarget = strings.TrimPrefix(line, "JAVA_HOME=")
+					}
+				}
+			}
+			return "", "", nil
+		}
 		return "", "", os.WriteFile(args[len(args)-1], f.archive, 0600)
 	case "sha256sum":
 		return fmt.Sprintf("%x  jdk.tar.gz", sha256.Sum256(f.archive)), "", nil
@@ -104,7 +146,15 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 	case "mv":
 		f.current = f.pending
 		return "", "", nil
-	case "chmod", "mkdir", "tar", "rm":
+	case "rm":
+		if args[len(args)-1] == f.work {
+			f.workRemoved = true
+		}
+		if strings.HasSuffix(args[len(args)-1], ".conf.env") {
+			f.runtimeTarget = ""
+		}
+		return "", "", nil
+	case "chmod", "mkdir", "tar":
 		return "", "", nil
 	}
 	return "", "", fmt.Errorf("unexpected privileged command %s %v", cmd, args)
@@ -141,6 +191,11 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 		{"target startup failure restores both", true, true, false}, {"Elasticsearch remains blocked", true, false, true},
 		{"combined service regression", false, false, false},
 		{"broker only", false, false, false}, {"controller only", false, false, false},
+		{"pinned services upgrade", true, false, false},
+		{"pinned services rollback", true, true, false},
+		{"pinned services health failure rollback", true, false, false},
+		{"pinned services default already target", true, false, false},
+		{"pinned services rollback unverified", true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work, err := os.MkdirTemp("/usr/lib/jvm", ".tantor-java-")
@@ -169,6 +224,19 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 			_ = tw.Close()
 			_ = gz.Close()
 			f := &separateExecutor{work: work, current: "/old/bin/java", archive: buffer.Bytes(), active: map[string]bool{"broker.service": true, "controller.service": tc.controller}, failStart: tc.fail, unrelated: tc.unrelated}
+			if strings.HasPrefix(tc.name, "pinned services") {
+				f.pinned = map[string]string{"/proc/101/exe": "/original-broker-jdk/bin/java", "/proc/102/exe": "/original-controller-jdk/bin/java"}
+			}
+			f.failRecovery = tc.name == "pinned services rollback unverified"
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.name == "pinned services default already target" {
+				f.defaultVersion = "21.0.13"
+			}
+			healthFailure := tc.name == "pinned services health failure rollback"
+			if healthFailure {
+				f.failTargetHealth, f.cancelTarget = true, cancel
+			}
 			encoded, _ := json.Marshal(pair())
 			task := &api.Task{Checksum: fmt.Sprintf("%x", sha256.Sum256(f.archive)), Parameters: map[string]string{
 				"artifact_id": "00000000-0000-4000-8000-000000000001", "target_version": "21.0.13", "parcel_dir": "/srv/tantor/parcels", "service_name": "broker", "service_role": "broker", "kafka_home": "/opt/kafka", "health_endpoint": "127.0.0.1:9092", "separate_services": string(encoded),
@@ -194,16 +262,25 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 				task.Parameters["service_role"] = role
 			}
 			var log strings.Builder
-			err = Run(context.Background(), f, task, &log)
+			err = Run(ctx, f, task, &log)
+			if f.failRecovery {
+				if err == nil || !strings.Contains(err.Error(), "recovery requires review") || f.workRemoved || strings.Contains(log.String(), "Restored previous Java default") {
+					t.Fatalf("unverified rollback must retain JDK and report failure: %v %s", err, log.String())
+				}
+				return
+			}
 			if tc.unrelated {
 				if err == nil || !strings.Contains(err.Error(), "1734") || len(f.calls) != 0 {
 					t.Fatalf("unrelated process bypassed: %v %v", err, f.calls)
 				}
 				return
 			}
-			if tc.fail {
+			if tc.fail || healthFailure {
 				if err == nil || f.current != "/old/bin/java" || !strings.Contains(log.String(), "Restored previous") {
 					t.Fatalf("failed recovery: %v %s %v", err, log.String(), f.calls)
+				}
+				if f.pinned != nil && (!strings.Contains(log.String(), "Verified restored JVM and Kafka health for broker.service: /original-broker-jdk/bin/java") || !strings.Contains(log.String(), "Verified restored JVM and Kafka health for controller.service: /original-controller-jdk/bin/java")) {
+					t.Fatalf("rollback did not verify each original pinned runtime: %s", log.String())
 				}
 			} else if err != nil || f.current != filepath.Join(work, "jdk", "bin", "java") {
 				t.Fatalf("upgrade failed: %v %s", err, log.String())
@@ -211,7 +288,7 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 			if standalone && !f.active[standaloneUnit] || combined && !f.active["kafka.service"] || !standalone && !combined && (!f.active["broker.service"] || f.active["controller.service"] != tc.controller) {
 				t.Fatal("original service states were not preserved")
 			}
-			if !tc.fail {
+			if !tc.fail && !healthFailure {
 				want := []string{"stop broker.service", "start broker.service"}
 				if combined {
 					want = []string{"stop kafka.service", "start kafka.service"}

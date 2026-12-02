@@ -25,6 +25,16 @@ const managedAPI = "/api/v1/ui/external-clusters/discovery/kafka-tasks"
 var managedMutationMu sync.Mutex
 var managedBackupRegister = kc.Register
 
+// Historical records support recovery/configuration tasks, but cannot prove
+// the current VM topology for a new Java operation. Retired Kafka services in
+// inventory.json must not be treated as additional running Kafka processes.
+func managedTaskInventory(command string, current, historical []DiscoveredCluster) []DiscoveredCluster {
+	if command == "JAVA_UPGRADE" || command == "STAGE_JAVA" || command == "REMOVE_JAVA" {
+		return current
+	}
+	return historical
+}
+
 type managedTask struct {
 	ID         string            `json:"id"`
 	Command    string            `json:"command"`
@@ -347,10 +357,11 @@ func runManagedPoller(ctx context.Context, client *APIClient, cfg RuntimeConfig,
 				continue
 			}
 			taskCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+			taskRecords := managedTaskInventory(t.Command, store.Get(), records)
 			if t.Command == "STAGE_JAVA" {
-				result = executeExternalJavaStage(taskCtx, client, cfg, records, t)
+				result = executeExternalJavaStage(taskCtx, client, cfg, taskRecords, t)
 			} else {
-				result = executeManagedTask(taskCtx, cfg, records, t)
+				result = executeManagedTask(taskCtx, cfg, taskRecords, t)
 			}
 			cancel()
 			b, _ = json.Marshal(result)

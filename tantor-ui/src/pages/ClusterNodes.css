@@ -4,6 +4,25 @@
   gap: 16px;
 }
 
+.cluster-details-page .cluster-nodes-page > .page-header {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  margin: 0;
+  padding: 8px 12px;
+}
+
+.cluster-nodes-page > .page-header > div {
+  flex: 0 1 auto;
+}
+
+.cluster-nodes-page > .page-header > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
 .cluster-node-identity-summary {
   margin: 6px 0 0;
   color: #6d6679;

@@ -657,7 +657,7 @@ interface ProducerSnapshot {
   truncated: boolean;
 }
 
-function TopicProducers({ baseUrl }: { baseUrl: string }) {
+export function TopicProducers({ baseUrl }: { baseUrl: string }) {
   const [snapshot, setSnapshot] = useState<ProducerSnapshot>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);

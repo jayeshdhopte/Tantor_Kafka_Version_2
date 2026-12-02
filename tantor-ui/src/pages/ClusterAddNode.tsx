@@ -213,7 +213,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
               <section className={step === 2 ? 'cd-layout add-node-preview' : 'add-node-panel'} aria-labelledby={step === 2 ? 'add-node-title' : 'add-node-step-heading'}>
                 {step === 1 && <h2 id="add-node-step-heading" ref={heading} tabIndex={-1}>{ADD_NODE_STEPS[0]}</h2>}
                 {step === 1 && <>
-                  <p>Cluster settings are inherited. Selecting a host does not assign it to this cluster.</p>
+                  <p>Cluster settings are used as defaults. Selecting a host does not assign it to this cluster.</p>
                   <div className="add-node-fields">
                     <label>Cluster<input readOnly value={cluster.name} /></label>
                     <label>Kafka version<input readOnly value={reported(cluster.kafkaVersion)} /></label>

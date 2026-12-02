@@ -117,11 +117,15 @@ export function ClusterJavaUpgrade() {
             </div>
             <p className="cluster-action-note"><Info size={16} aria-hidden="true" /><span>Confirm the JDK is compatible with Kafka {cluster.kafkaVersion} and the selected hosts are dedicated Kafka VMs.</span></p>
             <div className="cluster-java-runtime-table">
-              <table aria-label="Currently reported Java runtime"><thead><tr><th>Host</th><th>Installed Java (reported)</th><th>Distribution / vendor</th></tr></thead>
+              <table aria-label="Currently reported Java runtime"><thead><tr><th>Host</th><th>Installed Java</th></tr></thead>
                 <tbody>{javaClusterHosts.length ? javaClusterHosts.map(host => {
                   const runtime = reportedJavaRuntime(host, javaInventory);
-                  return <tr key={host.hostId}><th scope="row">{host.hostname || host.hostId}{host.ipAddress && <small>{host.ipAddress}</small>}</th><td>{runtime.version}</td><td>{runtime.distribution}</td></tr>;
-                }) : <tr><td colSpan={3}>No eligible Kafka hosts are reported for this cluster.</td></tr>}</tbody>
+                  const version = runtime.version.replace(/\([^)]*\)/g, '').replace(/\s*·\s*/g, ' ').replace(/\s+/g, ' ').trim();
+                  const distribution = runtime.distribution.replace(/\([^)]*\)/g, '').trim();
+                  const installedJava = distribution !== 'Not reported' && !version.toLowerCase().includes(distribution.toLowerCase())
+                    ? version + ' ' + distribution : version;
+                  return <tr key={host.hostId}><th scope="row">{host.hostname || host.hostId}{host.ipAddress && <small>{host.ipAddress}</small>}</th><td>{installedJava}</td></tr>;
+                }) : <tr><td colSpan={2}>No eligible Kafka hosts are reported for this cluster.</td></tr>}</tbody>
               </table>
             </div>
             <p className="cluster-action-hint">Agent-reported inventory may be older than the running JVM. Missing version or vendor information is shown as Not reported; verify compatibility before upgrading.</p>

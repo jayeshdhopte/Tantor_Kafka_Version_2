@@ -96,6 +96,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	}
 	activeUnits := []ServiceTarget{}
 	allowedPIDs := map[string]bool{}
+	previousJVMs := map[string]string{}
 	for _, service := range services {
 		if err := validateServiceTarget(service); err != nil {
 			return err
@@ -114,6 +115,12 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 				return fmt.Errorf("Kafka MainPID is unavailable or duplicated for %s", service.Name)
 			}
 			allowedPIDs[pid] = true
+			binary, e := run(ctx, "readlink", "-f", "--", "/proc/"+pid+"/exe")
+			if e != nil || !filepath.IsAbs(binary) || filepath.Base(binary) != "java" {
+				return fmt.Errorf("cannot preserve running Kafka JVM for %s: %q (%v)", service.Name, binary, e)
+			}
+			previousJVMs[service.Name] = binary
+			fmt.Fprintf(log, "Captured original JVM for %s: %s\n", service.Name, binary)
 			activeUnits = append(activeUnits, service)
 		}
 	}
@@ -133,7 +140,11 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	}
 	waitAll := func(c context.Context, binary string) error {
 		for _, service := range activeUnits {
-			if err := waitForJavaService(c, run, service.Name, binary, func(pc context.Context) error { return probeService(pc, service) }); err != nil {
+			expected := binary
+			if expected == "" {
+				expected = previousJVMs[service.Name]
+			}
+			if err := waitForJavaService(c, run, service.Name, expected, func(pc context.Context) error { return probeService(pc, service) }); err != nil {
 				return fmt.Errorf("%s: %w", service.Name, err)
 			}
 		}
@@ -154,7 +165,11 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 		return fmt.Errorf("current VM Java version could not be verified")
 	}
 	oldVersion := oldMatch[1]
-	if oldVersion == version {
+	runtimeMatchesDefault := true
+	for _, binary := range previousJVMs {
+		runtimeMatchesDefault = runtimeMatchesDefault && binary == previousReal
+	}
+	if oldVersion == version && runtimeMatchesDefault {
 		if active {
 			if err := waitAll(ctx, previousReal); err != nil {
 				return err
@@ -163,7 +178,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 		fmt.Fprintf(log, "VM default Java is already %s. Kafka service state preserved.\n", version)
 		return nil
 	}
-	if !Allowed(oldVersion, version) {
+	if oldVersion != version && !Allowed(oldVersion, version) {
 		return fmt.Errorf("unsupported Java upgrade from %s to %s", oldVersion, version)
 	}
 	work, err := run(ctx, "mktemp", "-d", "/usr/lib/jvm/.tantor-java-XXXXXXXX")
@@ -224,6 +239,11 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	fmt.Fprintf(log, "Verified and prepared Java %s from the staged package\n", version)
 	slog.Info("Java upgrade package verified", "taskId", task.TaskID, "version", version)
 
+	runtimeSaved, captureErr := captureRuntimeOverrides(services)
+	if captureErr != nil {
+		return captureErr
+	}
+	runtimeChanged := false
 	switched, stopped := false, false
 	defer func() {
 		if err == nil || (!switched && !stopped) {
@@ -232,6 +252,8 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 		recoverCtx, done := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer done()
 		var recovery []string
+		fmt.Fprintf(log, "Java upgrade failed; restoring previous JVMs and service configuration: %v\n", err)
+		slog.Warn("Java upgrade rollback started", "taskId", task.TaskID, "error", err)
 		if switched {
 			if active {
 				if x := transitionServices(recoverCtx, run, activeUnits, "stop"); x != nil {
@@ -243,22 +265,37 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 				keepWork = true
 			}
 		}
+		if runtimeChanged {
+			if x := restoreRuntimeOverrides(recoverCtx, run, runtimeSaved); x != nil {
+				recovery = append(recovery, x.Error())
+				keepWork = true
+			}
+		}
 		if stopped && len(recovery) == 0 {
 			if x := transitionServices(recoverCtx, run, activeUnits, "start"); x != nil {
 				recovery = append(recovery, x.Error())
 			}
 			if len(recovery) == 0 {
 				verifyCtx, verifyDone := context.WithTimeout(recoverCtx, 90*time.Second)
-				if x := waitAll(verifyCtx, previousReal); x != nil {
+				if x := waitAll(verifyCtx, ""); x != nil {
 					recovery = append(recovery, x.Error())
 				}
 				verifyDone()
 			}
 		}
 		if len(recovery) > 0 {
+			// Recovery may have left a service using this JDK. Never delete it
+			// merely because rollback could not be fully verified.
+			keepWork = true
 			err = fmt.Errorf("%w; recovery requires review: %s", err, strings.Join(recovery, "; "))
+			fmt.Fprintf(log, "Java rollback requires review: %s\n", strings.Join(recovery, "; "))
+			slog.Error("Java upgrade rollback requires review", "taskId", task.TaskID, "error", err)
 		} else {
+			slog.Info("Java upgrade rollback verified", "taskId", task.TaskID)
 			fmt.Fprintln(log, "Restored previous Java default and Kafka service state")
+			for _, service := range activeUnits {
+				fmt.Fprintf(log, "Verified restored JVM and Kafka health for %s: %s\n", service.Name, previousJVMs[service.Name])
+			}
 		}
 	}()
 	if active {
@@ -291,6 +328,11 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	if err != nil || resolved != binary {
 		return fmt.Errorf("Java default does not point to the target JDK")
 	}
+	runtimeChanged = true
+	if err = applyRuntimeOverrides(ctx, run, runtimeSaved, jdk); err != nil {
+		return fmt.Errorf("configure Kafka Java runtime: %w", err)
+	}
+	fmt.Fprintf(log, "Configured selected Kafka services to use JAVA_HOME and JRE_HOME=%s\n", jdk)
 	if active {
 		if err = transitionServices(ctx, run, activeUnits, "start"); err != nil {
 			return err
@@ -312,20 +354,34 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 // systemctl start returns before Kafka finishes starting. Require both the
 // expected running JVM and Kafka health, including after restoring the old JDK.
 func waitForJavaService(ctx context.Context, run func(context.Context, string, ...string) (string, error), unit, binary string, probe func(context.Context) error) error {
+	last := "verification has not completed"
+	failure := func() error {
+		return fmt.Errorf("Kafka JVM and health verification: %w; last observation: %s", ctx.Err(), last)
+	}
 	for {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("Kafka JVM and health verification: %w", err)
+		if ctx.Err() != nil {
+			return failure()
 		}
 		pid, pidErr := run(ctx, "systemctl", "show", "--property=MainPID", "--value", "--", unit)
-		if pidErr == nil && regexp.MustCompile(`^[1-9][0-9]*$`).MatchString(pid) {
+		if pidErr != nil {
+			last = fmt.Sprintf("MainPID query failed: %v", pidErr)
+		} else if !regexp.MustCompile(`^[1-9][0-9]*$`).MatchString(pid) {
+			last = fmt.Sprintf("no running main process (MainPID=%q)", pid)
+		} else {
 			exe, exeErr := run(ctx, "readlink", "-f", "--", "/proc/"+pid+"/exe")
-			if exeErr == nil && exe == binary && probe(ctx) == nil {
+			if exeErr != nil {
+				last = fmt.Sprintf("cannot resolve JVM for PID %s: %v", pid, exeErr)
+			} else if exe != binary {
+				last = fmt.Sprintf("PID %s runs %s; expected %s; check service JAVA_HOME or explicit Java path", pid, exe, binary)
+			} else if probeErr := probe(ctx); probeErr != nil {
+				last = fmt.Sprintf("target JVM verified but Kafka health failed: %v", probeErr)
+			} else {
 				return nil
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("Kafka JVM and health verification: %w", ctx.Err())
+			return failure()
 		case <-time.After(2 * time.Second):
 		}
 	}
