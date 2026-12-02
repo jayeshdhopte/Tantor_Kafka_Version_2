@@ -20,13 +20,14 @@ export function KafkaConnectorDetails({ clusterId, connectionId, name, initial, 
   const [taskMenu, setTaskMenu] = useState<{ id: number; anchor: HTMLElement } | null>(null);
   const [taskSort, setTaskSort] = useState({ key: 'id', ascending: true });
   const activeRequest = useRef<AbortController | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [requestState, setRequestState] = useState({ url: '', pending: true });
   const [acting, setActing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const base = `/api/v1/clusters/${clusterId}/data-services/kafka-connect/connectors/${encodeURIComponent(name)}`;
   const withConnection = (path: string) => connectionId ? path + (path.includes('?') ? '&' : '?') + new URLSearchParams({ connectionId }) : path;
   const url = withConnection(base + '/details');
+  const loading = requestState.url !== url || requestState.pending;
   const loadDetails = useCallback(async (quiet = false, signal?: AbortSignal) => {
     if (quiet && activeRequest.current) return;
     activeRequest.current?.abort();
@@ -35,18 +36,19 @@ export function KafkaConnectorDetails({ clusterId, connectionId, name, initial, 
     const cancel = () => abort.abort();
     signal?.addEventListener('abort', cancel, { once: true });
     if (signal?.aborted) abort.abort();
-    if (!quiet) setLoading(true);
-    try {
-      const response = await fetch(url, { signal: abort.signal });
+    return fetch(url, { signal: abort.signal }).then(async response => {
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.message || 'Unable to load connector details.');
       if (!abort.signal.aborted) { setData(result); setError(null); }
-    } catch (reason) {
+    }).catch(reason => {
       if (!abort.signal.aborted) setError(reason instanceof Error ? reason.message : 'Unable to load connector details.');
-    } finally {
+    }).finally(() => {
       signal?.removeEventListener('abort', cancel);
-      if (activeRequest.current === abort) { activeRequest.current = null; setLoading(false); }
-    }
+      if (activeRequest.current === abort) {
+        activeRequest.current = null;
+        setRequestState({ url, pending: false });
+      }
+    });
   }, [url]);
   useEffect(() => {
     void loadDetails();
@@ -56,7 +58,10 @@ export function KafkaConnectorDetails({ clusterId, connectionId, name, initial, 
     if (!liveRefresh.enabled || loading || acting || configDirty) return;
     return startLivePolling(liveRefresh.seconds, signal => loadDetails(true, signal), () => document.visibilityState === 'visible');
   }, [liveRefresh.enabled, liveRefresh.seconds, loadDetails, loading, acting, configDirty]);
-  const refresh = () => { void loadDetails(); };
+  const refresh = () => {
+    setRequestState({ url, pending: true });
+    void loadDetails();
+  };
   const actionLabels: Record<Action, string> = { pause: 'Pause connector', resume: 'Resume connector', stop: 'Stop connector', restart: 'Restart connector',
     'restart-all': 'Restart connector and all tasks', 'restart-failed': 'Restart failed connector / tasks', delete: 'Delete connector', task: 'Restart task' };
   const perform = async (action: Action, taskId?: number) => {

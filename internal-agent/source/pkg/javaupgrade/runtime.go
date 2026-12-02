@@ -2,6 +2,7 @@ package javaupgrade
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -88,6 +89,7 @@ func applyRuntimeOverrides(ctx context.Context, run func(context.Context, string
 }
 
 func restoreRuntimeOverrides(ctx context.Context, run func(context.Context, string, ...string) (string, error), saved []runtimeOverride) error {
+	var failures []error
 	for _, entry := range saved {
 		for _, file := range []struct {
 			path    string
@@ -96,15 +98,18 @@ func restoreRuntimeOverrides(ctx context.Context, run func(context.Context, stri
 		}{{entry.path, entry.original, entry.existed}, {entry.path + ".env", entry.envOriginal, entry.envExisted}} {
 			if file.existed {
 				if err := writeRuntimeFile(ctx, run, file.path, file.data); err != nil {
-					return err
+					failures = append(failures, fmt.Errorf("restore %s: %w", file.path, err))
 				}
 			} else if _, err := run(ctx, "rm", "-f", "--", file.path); err != nil {
-				return err
+				failures = append(failures, fmt.Errorf("remove upgrade override %s: %w", file.path, err))
 			}
 		}
 	}
 	_, err := run(ctx, "systemctl", "daemon-reload")
-	return err
+	if err != nil {
+		failures = append(failures, fmt.Errorf("reload restored Kafka units: %w", err))
+	}
+	return errors.Join(failures...)
 }
 
 var runtimeProperty = regexp.MustCompile(`(?m)^\s*(java\.(?:version|vendor|runtime\.name)) = ([^\r\n]+)`)

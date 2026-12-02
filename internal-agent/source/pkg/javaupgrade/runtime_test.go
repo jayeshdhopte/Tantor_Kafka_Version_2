@@ -2,8 +2,10 @@ package javaupgrade
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -56,5 +58,32 @@ func TestRuntimeOverridePreservesAndRestoresPinnedConfiguration(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRuntimeRollbackAttemptsEveryFileAfterFailure(t *testing.T) {
+	blocked := errors.New("injected restore failure")
+	saved := []runtimeOverride{{path: "/fixture/controller.conf"}, {path: "/fixture/broker.conf"}}
+	var removed []string
+	reloaded := false
+	run := func(_ context.Context, cmd string, args ...string) (string, error) {
+		if cmd == "rm" {
+			path := args[len(args)-1]
+			removed = append(removed, path)
+			if path == saved[0].path {
+				return "", blocked
+			}
+		}
+		if cmd == "systemctl" {
+			reloaded = true
+		}
+		return "", nil
+	}
+	err := restoreRuntimeOverrides(context.Background(), run, saved)
+	if !errors.Is(err, blocked) || !strings.Contains(err.Error(), saved[0].path) {
+		t.Fatalf("lost restore failure: %v", err)
+	}
+	if len(removed) != 4 || removed[3] != saved[1].path+".env" || !reloaded {
+		t.Fatalf("rollback stopped early: %v reload=%v", removed, reloaded)
 	}
 }

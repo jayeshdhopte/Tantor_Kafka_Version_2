@@ -28,11 +28,8 @@ type Executor interface {
 }
 
 var javaUpgradeLock sync.Mutex
-var javaVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$`)
-
-func ValidVersion(version string) bool {
-	return javaVersionPattern.MatchString(version)
-}
+var javaVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$`)
+var javaReportPattern = regexp.MustCompile(`^(?:openjdk|java) ([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:\s|$)`)
 
 var javaArtifactPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 var javaChecksumPattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
@@ -121,6 +118,15 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 			}
 			previousJVMs[service.Name] = binary
 			fmt.Fprintf(log, "Captured original JVM for %s: %s\n", service.Name, binary)
+			report, stderr, reportErr := executor.Run(ctx, binary, "--version")
+			match := javaReportPattern.FindStringSubmatch(strings.TrimSpace(report + "\n" + stderr))
+			if reportErr != nil || len(match) != 2 {
+				return fmt.Errorf("cannot verify original Java version for %s at %s", service.Name, binary)
+			}
+			if match[1] != version && !Allowed(match[1], version) {
+				return fmt.Errorf("unsupported Java upgrade for %s from %s to %s", service.Name, match[1], version)
+			}
+			fmt.Fprintf(log, "Original Java version for %s: %s\n", service.Name, match[1])
 			activeUnits = append(activeUnits, service)
 		}
 	}
@@ -128,8 +134,12 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	if err != nil {
 		return err
 	}
-	if err := rejectUnrelatedJava(processes, allowedPIDs); err != nil {
-		return err
+	// A shared host must not have its global Java default changed. Pin only
+	// the selected Kafka units instead; unrelated JVMs and their next starts
+	// retain the existing system default and service configuration.
+	changeDefault := rejectUnrelatedJava(processes, allowedPIDs) == nil
+	if !changeDefault {
+		fmt.Fprintln(log, "Other Java processes detected; upgrading selected Kafka services only and preserving the system Java default")
 	}
 	active := len(activeUnits) > 0
 	probeService := func(c context.Context, service ServiceTarget) error { return probeKafkaService(c, executor, service) }
@@ -160,7 +170,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 		return err
 	}
 	oldReport, _, reportErr := executor.Run(ctx, javaLink, "--version")
-	oldMatch := regexp.MustCompile(`^(?:openjdk|java) ([0-9]+\.[0-9]+\.[0-9]+)(?:\s|$)`).FindStringSubmatch(oldReport)
+	oldMatch := javaReportPattern.FindStringSubmatch(strings.TrimSpace(oldReport))
 	if reportErr != nil || len(oldMatch) != 2 {
 		return fmt.Errorf("current VM Java version could not be verified")
 	}
@@ -169,7 +179,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	for _, binary := range previousJVMs {
 		runtimeMatchesDefault = runtimeMatchesDefault && binary == previousReal
 	}
-	if oldVersion == version && runtimeMatchesDefault {
+	if changeDefault && oldVersion == version && runtimeMatchesDefault {
 		if active {
 			if err := waitAll(ctx, previousReal); err != nil {
 				return err
@@ -178,7 +188,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 		fmt.Fprintf(log, "VM default Java is already %s. Kafka service state preserved.\n", version)
 		return nil
 	}
-	if oldVersion != version && !Allowed(oldVersion, version) {
+	if (changeDefault || !active) && oldVersion != version && !Allowed(oldVersion, version) {
 		return fmt.Errorf("unsupported Java upgrade from %s to %s", oldVersion, version)
 	}
 	work, err := run(ctx, "mktemp", "-d", "/usr/lib/jvm/.tantor-java-XXXXXXXX")
@@ -244,7 +254,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 		return captureErr
 	}
 	runtimeChanged := false
-	switched, stopped := false, false
+	switched, stopped, defaultSwitched := false, false, false
 	defer func() {
 		if err == nil || (!switched && !stopped) {
 			return
@@ -260,6 +270,8 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 					recovery = append(recovery, x.Error())
 				}
 			}
+		}
+		if defaultSwitched {
 			if x := switchJavaLink(recoverCtx, run, previous); x != nil {
 				recovery = append(recovery, x.Error())
 				keepWork = true
@@ -313,20 +325,25 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	if err != nil {
 		return err
 	}
-	if err = rejectUnrelatedJava(processes, map[string]bool{}); err != nil {
-		return err
+	if changeDefault {
+		if err = rejectUnrelatedJava(processes, map[string]bool{}); err != nil {
+			return err
+		}
 	}
 	current, err := run(ctx, "readlink", "--", javaLink)
 	if err != nil || current != previous {
 		return fmt.Errorf("Java default changed during the upgrade")
 	}
 	switched = true
-	if err = switchJavaLink(ctx, run, binary); err != nil {
-		return err
-	}
-	resolved, err := run(ctx, "readlink", "-f", "--", javaLink)
-	if err != nil || resolved != binary {
-		return fmt.Errorf("Java default does not point to the target JDK")
+	if changeDefault {
+		defaultSwitched = true
+		if err = switchJavaLink(ctx, run, binary); err != nil {
+			return err
+		}
+		resolved, resolveErr := run(ctx, "readlink", "-f", "--", javaLink)
+		if resolveErr != nil || resolved != binary {
+			return fmt.Errorf("Java default does not point to the target JDK")
+		}
 	}
 	runtimeChanged = true
 	if err = applyRuntimeOverrides(ctx, run, runtimeSaved, jdk); err != nil {
@@ -347,7 +364,11 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 		fmt.Fprintln(log, "Kafka remains stopped. Verify the running JVM after the next start.")
 	}
 	keepWork = true
-	fmt.Fprintf(log, "VM default Java switched from %s to %s\n", previousReal, binary)
+	if changeDefault {
+		fmt.Fprintf(log, "VM default Java switched from %s to %s\n", previousReal, binary)
+	} else {
+		fmt.Fprintf(log, "Selected Kafka services upgraded; system Java default remains %s\n", previousReal)
+	}
 	return nil
 }
 
@@ -484,6 +505,12 @@ func InspectArchive(path, version string) error {
 	return nil
 }
 
+// ValidVersion accepts exact numeric release versions, including vendor patch releases.
+// Archive metadata and the extracted executable must still report this exact value.
+func ValidVersion(version string) bool {
+	return javaVersionPattern.MatchString(version)
+}
+
 func Allowed(oldVersion, target string) bool {
 	if !javaVersionPattern.MatchString(oldVersion) || !javaVersionPattern.MatchString(target) {
 		return false
@@ -492,15 +519,16 @@ func Allowed(oldVersion, target string) bool {
 	if old[0] == "17" && next[0] == "25" {
 		return false
 	}
-	for len(old) < len(next) {
-		old = append(old, "0")
-	}
-	for len(next) < len(old) {
-		next = append(next, "0")
-	}
-	for i := range old {
-		x, err1 := strconv.Atoi(old[i])
-		y, err2 := strconv.Atoi(next[i])
+	for i := 0; i < 4; i++ {
+		a, b := "0", "0"
+		if i < len(old) {
+			a = old[i]
+		}
+		if i < len(next) {
+			b = next[i]
+		}
+		x, err1 := strconv.Atoi(a)
+		y, err2 := strconv.Atoi(b)
 		if err1 != nil || err2 != nil {
 			return false
 		}

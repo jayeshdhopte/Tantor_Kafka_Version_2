@@ -32,7 +32,7 @@ public class JavaUpgradeJobHandler implements JobHandler {
 
     @Transactional
     public UUID schedule(UUID clusterId, UUID artifactId, List<String> hostIds, String version) {
-        if (artifactId == null || version == null || !version.matches("[0-9]+[.][0-9]+[.][0-9]+([.][0-9]+)?")
+        if (artifactId == null || version == null || !version.matches("[0-9]+[.][0-9]+[.][0-9]+(?:[.][0-9]+)?")
                 || hostIds == null || hostIds.isEmpty() || hostIds.stream().anyMatch(id -> id == null || id.isBlank())) {
             throw new IllegalArgumentException("Select a staged JDK and at least one Kafka host.");
         }
