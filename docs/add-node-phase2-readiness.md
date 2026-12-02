@@ -56,7 +56,7 @@ tantor:
     ttl-seconds: 120
     timeout-seconds: 30
     min-available-memory-mb: 4096
-    min-disk-gb: 20
+    min-disk-gb: 5
     min-inodes: 10000
     max-quorum-lag: 10
     max-topics: 1000

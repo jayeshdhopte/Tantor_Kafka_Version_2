@@ -184,7 +184,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
       <span aria-current="page">Add Node</span>
     </nav>
     {step === 2 ? <AddNodePreviewHeader id="add-node-title" heading={heading} onBack={backToDetails} actions={refreshButton} />
-      : <header className="add-node-header">
+      : <header className="cd-header add-node-header">
       <div><h1 id="add-node-title">Add Node</h1><p>Add a broker, controller, or separate broker and controller processes to an existing managed Kafka cluster.</p></div>
       {refreshButton}
     </header>}
@@ -210,15 +210,15 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                 </li>)}
               </ol>}
 
-              <section className={step === 2 ? 'cd-layout add-node-preview' : 'add-node-panel'} aria-labelledby={step === 2 ? 'add-node-title' : 'add-node-step-heading'}>
+              <section className={step === 2 ? 'cd-layout add-node-preview' : 'cd-panel add-node-panel'} aria-labelledby={step === 2 ? 'add-node-title' : 'add-node-step-heading'}>
                 {step === 1 && <h2 id="add-node-step-heading" ref={heading} tabIndex={-1}>{ADD_NODE_STEPS[0]}</h2>}
                 {step === 1 && <>
                   <p>Cluster settings are used as defaults. Selecting a host does not assign it to this cluster.</p>
-                  <div className="add-node-fields">
+                  <div className="cd-grid-2 add-node-fields">
                     <label>Cluster<input readOnly value={cluster.name} /></label>
                     <label>Kafka version<input readOnly value={reported(cluster.kafkaVersion)} /></label>
                     <label>Cluster ID<input readOnly value={reported(cluster.kafkaClusterId)} /></label>
-                    <label className="full">Target host<select aria-label="Target host" aria-describedby="add-node-host-help" value={hostId} disabled={Boolean(clusterBlocker || blockingJob)} onChange={event => { setHostId(event.target.value); setRole('broker'); setAcknowledgedControllerCount(undefined); }}>
+                    <label className="cd-field full">Target host<select aria-label="Target host" aria-describedby="add-node-host-help" value={hostId} disabled={Boolean(clusterBlocker || blockingJob)} onChange={event => { setHostId(event.target.value); setRole('broker'); setAcknowledgedControllerCount(undefined); }}>
                       <option value="">Select a registered host</option>
                       {inventory.hosts.map(host => {
                         const reason = unavailableReason(host, cluster);
@@ -243,12 +243,11 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                       mode: cluster.mode, environment: cluster.environment, controllerCount }} settings={deploymentSettings}
                     inherited={inheritedPortSettings(cluster.config)}
                     status={readiness.running ? 'RUNNING' : precheckPassed ? 'SUCCESS' : readiness.preview || readiness.error ? 'FAILED' : 'IDLE'} />
-                  {confirmationRequired && <div className={canPrecheck ? 'cd-risk-ack-wrapper' : 'add-node-notice warning'}>
-                    <span>{!canPrecheck && <>The existing quorum has {controllerCount} {controllerCount === 1 ? 'controller' : 'controllers'} and cannot tolerate the loss of a controller.</>}
+                  {confirmationRequired && <div className={canPrecheck ? 'add-node-risk' : 'add-node-risk warning'}>
+                    {!canPrecheck && <p>The existing quorum has {controllerCount} {controllerCount === 1 ? 'controller' : 'controllers'} and cannot tolerate the loss of a controller.</p>}
                       <label className="cd-risk-ack"><input type="checkbox" checked={acknowledgedControllerCount === controllerCount}
                         onChange={event => setAcknowledgedControllerCount(event.target.checked ? controllerCount : undefined)} />
                         I understand the current controller topology has reduced availability and want to continue.</label>
-                    </span>
                   </div>}
                   <section className="cd-panel add-node-prerequisites" aria-label="Prerequisites">
                   <div className="cd-panel-title"><h2>Prerequisites</h2>

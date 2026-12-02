@@ -102,7 +102,7 @@
   box-sizing: border-box;
 }
 
-.cd-stage-tabs span {
+.cd-stage-tabs > :is(span, button) {
   padding: 8px 16px;
   border-radius: 4px;
   color: #818181;
@@ -118,7 +118,7 @@
   box-sizing: border-box;
 }
 
-.cd-stage-tabs span.active {
+.cd-stage-tabs > .active {
   background: #F2EBFF;
   color: #8E77BB;
 }

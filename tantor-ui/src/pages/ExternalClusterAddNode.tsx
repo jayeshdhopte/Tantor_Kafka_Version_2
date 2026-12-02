@@ -191,7 +191,7 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
   return <section className="add-node-page animate-fade-in" aria-labelledby="external-add-node-title">
     <nav className="add-node-breadcrumb" aria-label="Breadcrumb"><Link to="/clusters">Cluster</Link><span>/</span><span>{cluster?.name || 'External cluster'}</span><span>/</span><span aria-current="page">Add Node</span></nav>
     {step === 2 ? <AddNodePreviewHeader id="external-add-node-title" heading={heading} onBack={backToDetails} backDisabled={locked} actions={refreshButton} />
-      : <header className="add-node-header"><div><h1 id="external-add-node-title">Add Node</h1><p>Add Node for an external Kafka cluster.</p></div>
+      : <header className="cd-header add-node-header"><div><h1 id="external-add-node-title">Add Node</h1><p>Add Node for an external Kafka cluster.</p></div>
       {refreshButton}
     </header>}
     <div className="add-node-notice"><Info size={18} /><span><strong>External Add Node.</strong> The approved Kafka package must be cached on the selected host.</span></div>
@@ -205,13 +205,13 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                 {!supportedMode && <p className="add-node-notice warning" role="alert">External Add Node currently targets KRaft clusters. The mode must be reported before this preview can continue.</p>}
                 {activeJob && <p className="add-node-notice warning" role="status">A cluster operation is active. <Link to={`/jobs/${encodeURIComponent(activeJob.id)}`}>View job</Link> before preparing another operation.</p>}
                 {step === 1 && <ol className="add-node-steps" aria-label="Add Node steps">{ADD_NODE_STEPS.map((label, i) => <li key={label} className={step === i + 1 ? 'current' : step > i + 1 ? 'visited' : ''} aria-current={step === i + 1 ? 'step' : undefined}><span>{i + 1}</span>{label}</li>)}</ol>}
-                <section className={step === 2 ? 'cd-layout add-node-preview' : 'add-node-panel'} aria-labelledby={step === 2 ? 'external-add-node-title' : 'external-add-node-step-heading'}>
+                <section className={step === 2 ? 'cd-layout add-node-preview' : 'cd-panel add-node-panel'} aria-labelledby={step === 2 ? 'external-add-node-title' : 'external-add-node-step-heading'}>
                   {step === 1 && <h2 id="external-add-node-step-heading" ref={heading} tabIndex={-1}>{ADD_NODE_STEPS[0]}</h2>}
                   {step === 1 && <>
                     <p>Cluster identity and Kafka version come from the connected external cluster. Selecting a host does not assign it.</p>
-                    <div className="add-node-fields"><label>Cluster<input readOnly value={cluster.name} /></label><label>Kafka version<input readOnly value={cluster.kafkaVersion || 'Not reported'} /></label>
+                    <div className="cd-grid-2 add-node-fields"><label>Cluster<input readOnly value={cluster.name} /></label><label>Kafka version<input readOnly value={cluster.kafkaVersion || 'Not reported'} /></label>
                       <label>Cluster ID<input readOnly value={cluster.clusterId || 'Not reported'} /></label>
-                      <label className="full">Target external host<select aria-label="Target external host" value={hostId} disabled={!supportedMode || Boolean(activeJob)} onChange={event => { invalidate(); setHostId(event.target.value); const selected = inventory.hosts.find(h => h.id === event.target.value); setHostIp(selected ? registeredAddress(selected) : ''); }}><option value="">Select an enrolled external host</option>
+                      <label className="cd-field full">Target external host<select aria-label="Target external host" value={hostId} disabled={!supportedMode || Boolean(activeJob)} onChange={event => { invalidate(); setHostId(event.target.value); const selected = inventory.hosts.find(h => h.id === event.target.value); setHostIp(selected ? registeredAddress(selected) : ''); }}><option value="">Select an enrolled external host</option>
                         {inventory.hosts.map(candidate => <option key={candidate.id} value={candidate.id} disabled={Boolean(unavailable(candidate))}>{candidate.hostname || candidate.agentName || candidate.id} — {address(candidate)}{unavailable(candidate) ? ` · ${unavailable(candidate)}` : ''}</option>)}
                       </select><small>Only online, unlinked external agents can be selected. Run the checks after reviewing the candidate profile.</small></label>
                     </div>
