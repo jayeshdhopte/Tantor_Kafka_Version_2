@@ -35,6 +35,21 @@ class KafkaExpansionPlanCollectorTest {
     }
     KafkaExpansionPlanCollector.Request request(KafkaExpansionWorkflow.Layout layout){return new KafkaExpansionPlanCollector.Request(p.candidateHostId(),layout,previewId,runtimeIds,"",false);}
     @Test void collectorFreezesBothSupportedLayoutsFromReferenceEvidenceOnly()throws Exception{fixture();for(var layout:KafkaExpansionWorkflow.Layout.values()){var result=collector.collect(p.clusterId(),UUID.randomUUID(),request(layout));assertEquals(layout,result.frozen().plan().layout());assertEquals(102,result.frozen().plan().process("controller").nodeId());if(layout==KafkaExpansionWorkflow.Layout.SEPARATE)assertEquals(2,result.frozen().plan().process("broker").nodeId());assertEquals(2,result.frozen().plan().participants().size());}verify(tasks,never()).saveAndFlush(any());}
+    @Test void inheritedBrokerRackAppliesOnlyWhenAddingABroker() throws Exception {
+        fixture();
+        var profile = new HashMap<>(common.brokerPlan());
+        profile.put("brokerRack", "rack1");
+        tasks.findById(previewId).orElseThrow().setParameters(
+                mapper.writeValueAsString(Map.of("readiness_request", mapper.writeValueAsString(profile))));
+
+        var controller = collector.collect(p.clusterId(), UUID.randomUUID(),
+                request(KafkaExpansionWorkflow.Layout.CONTROLLER));
+        assertEquals(List.of("controller"), controller.frozen().plan().processes().stream()
+                .map(KafkaExpansionPlan.Process::role).toList());
+        var failure = assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> collector.collect(p.clusterId(), UUID.randomUUID(), request(KafkaExpansionWorkflow.Layout.SEPARATE)));
+        assertEquals("Broker rack changed after common checks.", failure.getReason());
+    }
     @Test void missingParticipantAndUnacknowledgedStaticDowntimeAreRejected()throws Exception{fixture();runtimeIds.removeLast();assertThrows(org.springframework.web.server.ResponseStatusException.class,()->collector.collect(p.clusterId(),UUID.randomUUID(),request(KafkaExpansionWorkflow.Layout.CONTROLLER)));when(review.quorumMode()).thenReturn("STATIC");assertThrows(org.springframework.web.server.ResponseStatusException.class,()->collector.collect(p.clusterId(),UUID.randomUUID(),request(KafkaExpansionWorkflow.Layout.CONTROLLER)));}
     @Test void duplicateCommonEvidenceCannotHideAFailedCheck()throws Exception{fixture();common.checks().add(new Check("C01","duplicate","COMMON","FAIL","ok","failed","",Instant.now(),"AGENT"));assertThrows(org.springframework.web.server.ResponseStatusException.class,()->collector.collect(p.clusterId(),UUID.randomUUID(),request(KafkaExpansionWorkflow.Layout.CONTROLLER)));verifyNoInteractions(runtime,quorum);}
     @Test void systemJdkRequiresMatchingCandidateAndParticipantAgents()throws Exception{

@@ -46,7 +46,10 @@ public class KafkaExpansionPlanCollector {
         if(!passed.containsAll(required))throw conflict("All common host, cluster, identity, resource and connectivity checks must pass.");
         if(input.layout()==KafkaExpansionWorkflow.Layout.SEPARATE&&!"PASS".equals(common.status()))throw conflict("Both common and broker-specific checks must pass for the separate-process layout.");
         var commonTask=tasks.findById(input.commonPreviewId()).filter(t->clusterId.equals(t.getClusterId())&&input.hostId().equals(t.getHostId())&&AddNodeReadinessService.COMMAND.equals(t.getCommand())).orElseThrow(()->conflict("Common observation belongs to another scope."));
-        var parameters=tree(commonTask.getParameters());var profile=tree(parameters.path("readiness_request").asText());if(!input.brokerRack().equals(profile.path("brokerRack").asText()))throw conflict("Broker rack changed after common checks.");
+        var parameters=tree(commonTask.getParameters());
+        var profile=tree(parameters.path("readiness_request").asText());
+        if(input.layout()==KafkaExpansionWorkflow.Layout.SEPARATE&&!input.brokerRack().equals(profile.path("brokerRack").asText()))
+            throw conflict("Broker rack changed after common checks.");
         AddNodeDeploymentSettings settings=profile.hasNonNull("deploymentSettings")?mapper.convertValue(profile.get("deploymentSettings"),AddNodeDeploymentSettings.class):null;
         if(settings!=null&&!KafkaExpansionRuntimeInspection.supported(candidate.getAgentVersion(),9))throw conflict("Custom deployment layouts require internal agent addnode.9 or newer.");
         boolean systemJava=profile.path("javaHome").asText().startsWith("/usr/lib/jvm/");if(systemJava&&!KafkaExpansionRuntimeInspection.supported(candidate.getAgentVersion(),8))throw conflict("The configured system JDK requires addnode.8 or newer on the candidate and every participant.");
