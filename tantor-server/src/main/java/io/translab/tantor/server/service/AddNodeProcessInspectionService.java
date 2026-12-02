@@ -133,7 +133,7 @@ public class AddNodeProcessInspectionService {
                 s.host().getId(), Objects.toString(s.host().getHostIp(), ""), Objects.toString(s.host().getAgentVersion(), ""), s.service().getId(), s.unit(), s.path(), mapper.valueToTree(policy))));
     }
     private boolean busy(UUID clusterId) { return jobs.getActiveClusterJobs().stream().anyMatch(j -> clusterId.toString().equals(j.get("clusterId"))); }
-    static boolean supportedAgent(String value) { if (value == null) return false; var m = java.util.regex.Pattern.compile(".*-addnode\\.([0-9]+)$").matcher(value); try { return m.matches() && Integer.parseInt(m.group(1)) >= 6; } catch (Exception e) { return false; } }
+    static boolean supportedAgent(String value) { return KafkaExpansionRuntimeInspection.supported(value, 6); }
     private static boolean digest(String value) { return value != null && value.matches("[a-f0-9]{64}"); }
     private static String canonicalRole(String value) { if (value == null) return ""; return switch (value.replace(" ", "")) { case "broker", "controller" -> value.replace(" ", ""); case "broker_controller", "broker,controller", "controller,broker" -> "broker,controller"; default -> ""; }; }
     private static boolean canonicalPath(String value) { return value != null && value.matches("/[A-Za-z0-9_./-]+") && !value.endsWith("/") && Path.of(value).normalize().toString().replace('\\','/').equals(value); }

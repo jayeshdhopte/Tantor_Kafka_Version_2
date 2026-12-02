@@ -43,6 +43,30 @@ class AddNodeProcessInspectionServiceTest {
         var v=start();var r=request();assertEquals("RUNNING",v.status());assertFalse(v.executionReady());assertEquals("INSPECT_ADD_NODE_PROCESS",saved.get().getCommand());assertEquals(member.getNodeId(),r.nodeId());assertEquals("tantor-kafka-broker-1.service",r.serviceName());assertEquals(host.getId(),r.hostId());
         verify(jobs,never()).createJob(any(),anyList());verify(hosts,never()).save(any());verify(clusters,never()).save(any());verify(jobs,never()).assertClusterMutable(any());
     }
+    @Test void currentReleaseSuffixKeepsProcessInspectionAvailable() {
+        host.setAgentVersion("1.0.0-prod.17-addnode.12.java-upgrade.1.java-runtime.1.http-logs.1.producerips.2.stage.1");
+        assertEquals("RUNNING", start().status());
+        assertEquals(AddNodeProcessInspectionService.COMMAND, saved.get().getCommand());
+    }
+    @Test void runtimeInspectionCanVerifyAStagedArchiveWithoutADistributionRecord() throws Exception {
+        host.setAgentVersion("1.0.0-addnode.12.stage.1");
+        var parcels = mock(HostParcelRepository.class);
+        var catalog = mock(AddNodeArtifactCatalog.class);
+        var artifactId = UUID.randomUUID();
+        var checksum = "b".repeat(64);
+        when(catalog.resolve("4.3.0", "")).thenReturn(
+                new AddNodeArtifactCatalog.Artifact(artifactId.toString(), "4.3.0", checksum));
+        when(parcels.findFirstByHostIdAndArtifactIdOrderByCreatedAtDescIdDesc(host.getId(), artifactId))
+                .thenReturn(Optional.empty());
+        var inspection = new KafkaExpansionRuntimeInspection(service, parcels, tasks, catalog,
+                new io.translab.tantor.server.config.ArtifactRepositoryProperties(), mapper);
+
+        assertEquals("RUNNING", inspection.start(cluster.getId(), member.getId()).status());
+        var parameters = mapper.readTree(saved.get().getParameters());
+        var runtimeRequest = mapper.readTree(parameters.path("runtime_inspection_request").asText());
+        assertEquals(AddNodePackageStaging.DEFAULT_PARCEL_DIR, runtimeRequest.path("parcelDir").asText());
+        assertEquals(checksum, runtimeRequest.path("artifactSha256").asText());
+    }
     @Test void observationCannotClaimArtifactQuorumOrExecutionReadiness()throws Exception {start();var v=complete(evidence());assertEquals("OBSERVED",v.status());assertFalse(v.executionReady());assertFalse(v.evidence().versionVerified());assertFalse(v.evidence().executionReady());}
     @Test void excludedNodeCannotBeQueuedEvenWhenExplicitlyAllowed(){
         host.setHostIp("192.168.3.213");policy.setExcludedHostIps(List.of("192.168.3.213"));assertThrows(org.springframework.web.server.ResponseStatusException.class,this::start);verifyNoInteractions(tasks,connectivity);

@@ -32,10 +32,13 @@ public class KafkaExpansionRuntimeInspection {
     public View start(UUID clusterId,UUID serviceId){
         var scope=identity.runtimeScope(clusterId,serviceId);if(!supported(scope.host().getAgentVersion()))throw conflict("Install the tested addnode.7 or newer internal agent before artifact/runtime inspection.");
         Map<String,Object> config=configuration(scope.cluster().getConfigJson());var artifact=catalog.resolve(scope.cluster().getKafkaVersion(),Objects.toString(config.get("artifact_id"),""));
-        var parcel=parcels.findFirstByHostIdAndArtifactIdOrderByCreatedAtDescIdDesc(scope.host().getId(),UUID.fromString(artifact.id())).orElseThrow(()->conflict("Distribute the approved matching Kafka parcel to this participant first."));
-        if(parcel.getParcelDir()==null||!parcel.getParcelDir().matches("/(opt|var|data|srv|app)/[A-Za-z0-9_./-]+")||parcel.getParcelDir().contains("..")||parcel.getParcelDir().endsWith("/"))throw conflict("Recorded parcel location is incomplete.");
+        var parcel=parcels.findFirstByHostIdAndArtifactIdOrderByCreatedAtDescIdDesc(scope.host().getId(),UUID.fromString(artifact.id()));
+        // Add Node can stage an approved archive without a distribution record.
+        // The agent still verifies the exact archive checksum and running JVM payload.
+        String parcelDir=parcel.isPresent()?parcel.get().getParcelDir():AddNodePackageStaging.DEFAULT_PARCEL_DIR;
+        if(parcelDir==null||!parcelDir.matches("/(opt|var|data|srv|app)/[A-Za-z0-9_./-]+")||parcelDir.contains("..")||parcelDir.endsWith("/"))throw conflict("Recorded parcel location is incomplete.");
         var agents=new ArrayList<String>();if(scope.service().getJmxExporterPort()!=null&&scope.service().getJmxExporterPort()>0)agents.add(catalog.resolveType("JMX_EXPORTER",null,artifactPolicy.getJmxExporterArtifactId()).checksum());
-        var request=new Request("add-node-runtime-inspection/v1",scope.identity(),parcel.getParcelDir(),"",artifact.checksum(),List.copyOf(agents));
+        var request=new Request("add-node-runtime-inspection/v1",scope.identity(),parcelDir,"",artifact.checksum(),List.copyOf(agents));
         var task=new Task();task.setHostId(scope.host().getId());task.setClusterId(clusterId);task.setCommand(COMMAND);task.setStatus("PENDING");task.setParameters(json(Map.of("runtime_inspection_request",json(request),"service_id",serviceId.toString())));task=tasks.saveAndFlush(task);
         return view(task,serviceId,request,"RUNNING",null,"Inspecting actual JVM libraries against the approved Kafka artifact; no service changes.");
     }
