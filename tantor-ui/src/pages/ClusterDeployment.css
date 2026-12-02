@@ -1013,9 +1013,12 @@ input:checked+.cd-toggle-slider:before {
   align-items: center;
   padding: 6px 8px;
   gap: 6px;
-  width: 75px;
-  height: 28px;
-  min-height: 28px;
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  min-height: 36px;
+  white-space: nowrap;
   background: #FFFFFF;
   border: 1px solid #3E1363;
   border-radius: 6px;
@@ -1906,7 +1909,11 @@ input:checked+.cd-toggle-slider:before {
   align-items: center;
   padding: 8px 10px;
   gap: 10px;
-  height: 35px;
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 36px;
+  max-width: 100%;
+  white-space: nowrap;
   background: #FAF8FF;
   border-radius: 8px;
   border: none;
@@ -1939,7 +1946,29 @@ input:checked+.cd-toggle-slider:before {
 }
 
 .cd-figma-action-btn svg {
+  flex-shrink: 0;
   color: #3E1363;
+}
+
+.cluster-deploy-page .cd-selected-node > div:first-child {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.cluster-deploy-page .cd-node-main {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cluster-deploy-page .cd-node-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.cd-secondary-btn.compact > svg {
+  flex-shrink: 0;
 }
 
 .cd-figma-icon-btn {
