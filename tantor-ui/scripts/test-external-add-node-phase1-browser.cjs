@@ -64,7 +64,7 @@ const fs = require('node:fs');
     assert.equal(await radios.nth(1).isDisabled(), false); assert.equal(await radios.nth(2).isDisabled(), false);
     await capture('01-host-and-role-test-data.png');
     await page.getByRole('button', { name: 'Preview', exact: true }).click();
-    await page.getByRole('heading', { name: 'Topology & Configuration Preview', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Preview', exact: true }).waitFor();
     await page.getByText('Precheck has not run.', { exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Deploy broker', exact: true }).isDisabled(), true);
     await capture('02-preview-before-checks-test-data.png');
