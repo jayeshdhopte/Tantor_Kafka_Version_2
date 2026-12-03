@@ -435,7 +435,7 @@ function AuditRow({ event }: { event: AuditEvent }) {
 
   return <tr>
     <td><div className="audit-time"><span>{formattedTime}</span></div></td>
-    <td><div className="audit-event"><span className={`category-dot ${event.category.toLowerCase()}`}>{event.category === 'PACKAGE' ? <Package size={12} /> : null}</span><div><span>{actionLabel(event)}</span></div></div></td>
+    <td><div className="audit-event"><span className={`category-dot ${event.category.toLowerCase()}`}>{event.category === 'PACKAGE' ? <Package size={12} /> : null}</span><div><span title={actionLabel(event)}>{actionLabel(event)}</span></div></div></td>
     <td><div className="audit-actor"><span>{actorOf(event)}</span></div></td>
     <td><div className="audit-resource"><strong>{resourceTypeLabel(event)}</strong>{resourceName(event) && <small>{resourceName(event)}</small>}</div></td>
     <td><div className="audit-resource"><small title={event.clusterId ? `Internal UUID: ${event.clusterId}` : undefined}>{event.kafkaClusterId || event.clusterId || '-'}</small></div></td>

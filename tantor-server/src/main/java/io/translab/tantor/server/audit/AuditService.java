@@ -49,7 +49,8 @@ public class AuditService {
         event.setResourceId(resourceId);
         event.setResource(resourceId);
         event.setClusterId(clusterId);
-        event.setStatus(auditStatus(status));
+        event.setStatus("ADD_NODE_READINESS_REQUESTED".equals(event.getAction())
+                && "REQUESTED".equalsIgnoreCase(status) ? "REQUESTED" : auditStatus(status));
         event.setDetails(json(details));
         event.setCreatedTime(Instant.now());
 
@@ -112,6 +113,31 @@ public class AuditService {
             event.setResource(name);
         }
         return repository.saveAndFlush(event).getId();
+    }
+
+    /** Complete the correlated request once, using validated readiness rather than task execution success. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void completeAddNodeReadiness(UUID taskId, String outcome,
+            List<io.translab.tantor.server.dto.AddNodeReadiness.Check> checks) {
+        if (!Set.of("PASS", "BLOCKED", "STALE", "EXPIRED").contains(outcome)) return;
+        repository.findPendingAddNodeReadiness(taskId.toString()).ifPresent(event -> {
+            if (repository.existsAddNodeReadinessResult(taskId.toString())) return;
+            ObjectNode details;
+            try {
+                JsonNode existing = objectMapper.readTree(event.getDetails());
+                details = existing instanceof ObjectNode object ? object : objectMapper.createObjectNode();
+            } catch (Exception ignored) {
+                details = objectMapper.createObjectNode();
+            }
+            details.put("taskId", taskId.toString());
+            details.put("readinessStatus", outcome);
+            details.put("completedAt", Instant.now().toString());
+            details.set("blockingChecks", objectMapper.valueToTree(checks.stream()
+                    .filter(check -> !"PASS".equals(check.status())).toList()));
+            recordAs(event.getCreatedBy(), event.getOrigin(), null, "PREREQUISITE",
+                    "ADD_NODE_READINESS_COMPLETED", "HOST", event.getResourceId(), event.getClusterId(),
+                    "PASS".equals(outcome) ? "SUCCESS" : "FAILED", null, null, null, details);
+        });
     }
 
     public Page<AuditLog> search(String category, String action, String status, String resourceType,

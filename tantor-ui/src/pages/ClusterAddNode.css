@@ -170,10 +170,33 @@
 .add-node-prerequisites .cd-primary-btn { margin-top: 12px; }
 
 .add-node-config-action { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: start; gap: 10px; margin-top: 16px; }
-.add-node-port-check { display: grid; gap: 6px; justify-items: start; }
-.add-node-port-check > span { font-size: 13px; }
+.add-node-port-check { display: grid; gap: 6px; justify-items: start; min-width: 0; max-width: 100%; }
+.add-node-port-check > span { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .add-node-preview-header { flex-wrap: wrap; }
-.add-node-preview-header .cd-stage-tabs button { border: 0; background: transparent; }
+.add-node-preview-header .cd-stage-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  flex: 0 0 auto;
+  width: 180px;
+  max-width: 100%;
+  height: auto;
+  min-height: 42px;
+  padding: 3px;
+}
+.add-node-preview-header .cd-stage-tabs > :is(button, span) {
+  width: auto;
+  min-width: 0;
+  height: 100%;
+  min-height: 34px;
+  padding: 7px 12px;
+  border: 0;
+  font-size: 14px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+.add-node-preview-header .cd-stage-tabs > button { background: transparent; }
+.add-node-preview-header .cd-stage-tabs > .active { background: #F2EBFF; color: #3E1363; }
+.add-node-preview-header .cd-stage-tabs > button:focus-visible { outline: 2px solid #3E1363; outline-offset: -2px; }
 .add-node-preview-title { display: flex; align-items: center; gap: 8px; }
 .add-node-preview-title .cd-icon-btn { flex: none; }
 .add-node-preview-header h1:focus { outline: none; }

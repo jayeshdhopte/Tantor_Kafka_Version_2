@@ -8,7 +8,7 @@
   display: flex;
   flex-direction: row;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: space-between;
   gap: 12px;
   margin: 0;
   padding: 8px 12px;
@@ -20,6 +20,7 @@
 
 .cluster-nodes-page > .page-header > button {
   flex: 0 0 auto;
+  margin-left: auto;
   white-space: nowrap;
 }
 

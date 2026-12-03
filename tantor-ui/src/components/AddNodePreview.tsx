@@ -52,7 +52,7 @@ export function AddNodePreview({ host, address, role, cluster, settings, inherit
               <td><small>Data {settings[`${process}DataPaths`].join(', ')}</small><small>Logs {settings[`${process}LogPath`]}</small>
                 {settings[`${process}MetadataPath`] && <small>Metadata {settings[`${process}MetadataPath`]}</small>}</td>
               <td><small>Min {settings[`${process}HeapXms`] || 'JVM default'}</small><small>Max {settings[`${process}HeapXmx`]}</small></td>
-              <td><small>Listener {listener ?? 'Inherited'}</small><small>JMX {jmx === 0 ? 'Off' : jmx ?? 'Inherited'}</small></td>
+              <td><small>Listener {listener ?? 'Default'}</small><small>JMX {jmx === 0 ? 'Off' : jmx ?? 'Default'}</small></td>
             </tr>;
           })}</tbody>
         </table>
@@ -81,7 +81,7 @@ export function AddNodePreviewHeader({ id, heading, onBack, backDisabled, action
         <button type="button" className="cd-icon-btn" aria-label="Edit node details" onClick={onBack} disabled={backDisabled}>
           <ChevronLeft size={24} />
         </button>
-        <h1 id={id} ref={heading} tabIndex={-1}>Topology &amp; Configuration Preview</h1>
+        <h1 id={id} ref={heading} tabIndex={-1}>Preview</h1>
       </div>
       <p>Review the selected node and run prerequisites before deploying.</p>
     </div>

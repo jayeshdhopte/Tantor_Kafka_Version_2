@@ -95,8 +95,10 @@ class AddNodeReadinessServiceTest {
     @Test void fullCorrelatedEvidencePassesAndUnknownEvidenceBlocks() throws Exception {
         service.start(id,"candidate"); complete();
         assertThat(service.get(id,saved.getId()).status()).isEqualTo("PASS");
+        verify(audit).completeAddNodeReadiness(eq(saved.getId()), eq("PASS"), anyList());
         saved.setLogOutput(saved.getLogOutput().replaceFirst("\"status\":\"PASS\"", "\"status\":\"UNKNOWN\""));
         assertThat(service.get(id,saved.getId()).status()).isEqualTo("BLOCKED");
+        verify(audit).completeAddNodeReadiness(eq(saved.getId()), eq("BLOCKED"), anyList());
     }
     @Test void malformedOldAgentOrWrongContextCannotPass() throws Exception {
         service.start(id,"candidate"); saved.setStatus("FAILED"); saved.setLogOutput("Unknown command: INSPECT_ADD_NODE");

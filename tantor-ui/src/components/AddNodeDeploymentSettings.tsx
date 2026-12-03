@@ -128,8 +128,8 @@ export function AddNodeDeploymentSettings({
               ...defaultCommonRows(process, 'kraft').filter(row => row.key !== 'broker.rack').map(({ key }) => {
                 const readOnly = CLUSTER_PROPERTIES.has(key);
                 return {
-                  key, value: readOnly ? 'Inherited from cluster' : draft.settings[propertiesKey]?.[key] ?? '',
-                  placeholder: 'Inherit', useHostIp: false, readOnly,
+                  key, value: readOnly ? 'Default from cluster' : draft.settings[propertiesKey]?.[key] ?? '',
+                  placeholder: 'Default', useHostIp: false, readOnly,
                   ...(THREAD_PROPERTIES.has(key) ? { min: 1, max: 256 } : {}),
                 };
               }),
@@ -155,7 +155,7 @@ export function AddNodeDeploymentSettings({
                   const key = `${process}${port.suffix}` as const;
                   return <label className="cd-node-port-field" key={key}>
                     <span>{label} {port.label}</span>
-                    <input type="number" min={port.min} max={65535} placeholder="Inherit" value={draft.settings[key] ?? ''}
+                    <input type="number" min={port.min} max={65535} placeholder="Default" value={draft.settings[key] ?? ''}
                       onChange={event => setSetting(key, event.target.value === '' ? undefined : Number(event.target.value))} />
                   </label>;
                 })}

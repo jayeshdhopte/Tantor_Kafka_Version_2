@@ -1,7 +1,7 @@
 import { RefreshButton } from '../components/RefreshButton';
 import { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Network, RefreshCw, Trash2, ExternalLink, Plus, MoreVertical, Settings, LockKeyhole } from 'lucide-react';
+import { Network, RefreshCw, Trash2, ExternalLink, Plus, Layers, MoreVertical, Settings, LockKeyhole } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { AnchoredMenu } from '../components/AnchoredMenu';
 import { AddClusterServicesModal } from '../components/AddClusterServicesModal';
@@ -512,7 +512,7 @@ export function Clusters() {
           {(servicesMenu.cluster.mode === 'EXTERNAL'
             ? !['DELETED', 'DELETING'].includes(servicesMenu.cluster.status)
             : servicesMenu.cluster.status === 'SUCCESS') &&
-            <button role="menuitem" disabled={locked(servicesMenu.cluster.id)} autoFocus onClick={() => { setServicesCluster(servicesMenu.cluster); setServicesMenu(null); }}><Plus size={15} /> Add service</button>}
+            <button role="menuitem" disabled={locked(servicesMenu.cluster.id)} autoFocus onClick={() => { setServicesCluster(servicesMenu.cluster); setServicesMenu(null); }}><Layers size={15} /> Add service</button>}
           {!['DELETED', 'DELETING'].includes(servicesMenu.cluster.status) &&
             <button role="menuitem" disabled={locked(servicesMenu.cluster.id)} onClick={() => { setConfigCluster(servicesMenu.cluster); setServicesMenu(null); }}><Settings size={15} /> Configuration change</button>}
           {(servicesMenu.cluster.status === 'SUCCESS' || (servicesMenu.cluster.mode === 'EXTERNAL' && !['DELETED','DELETING'].includes(servicesMenu.cluster.status))) &&

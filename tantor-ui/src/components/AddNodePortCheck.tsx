@@ -1,4 +1,4 @@
-import { Activity, Loader2 } from 'lucide-react';
+import { CheckCircle2, Loader2, Play, XCircle } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { selectedProcesses, type DeploymentSettings, type PortSettings } from '../utils/addNodeDeploymentSettings';
 import type { AddNodeRole } from '../utils/kafkaDeploymentRoles';
@@ -70,7 +70,7 @@ export function AddNodePortCheck({ hostId, role, settings, inherited, external, 
         if (data.status !== 'SUCCESS') throw new Error(data.message || data.errorMsg || 'The host did not pass the port check.');
         const unavailable: number[] = data.unavailablePorts || [];
         if (unavailable.length) throw new Error(`Ports unavailable: ${unavailable.join(', ')}.`);
-        setResult({ key, status: 'success', message: `Ports available: ${requiredPorts.join(', ')}.${inheritedUnknown ? ' Full precheck resolves inherited ports.' : ''}` });
+        setResult({ key, status: 'success', message: `Ports available: ${requiredPorts.join(', ')}.${inheritedUnknown ? ' Full precheck resolves default ports.' : ''}` });
         return;
       }
       if (!abort.signal.aborted) throw new Error('The host agent did not return a port check in time.');
@@ -82,8 +82,14 @@ export function AddNodePortCheck({ hostId, role, settings, inherited, external, 
   };
 
   return <div className="add-node-port-check">
-    <button type="button" className="cd-secondary-btn compact" disabled={disabled || visible?.status === 'running'} onClick={() => void check()}>
-      {visible?.status === 'running' ? <Loader2 size={16} className="spin" /> : <Activity size={16} />} Check Ports
+    <button type="button" className="cd-figma-action-btn" disabled={disabled || visible?.status === 'running'} onClick={() => void check()}>
+      <span>{visible?.status === 'running' ? 'Checking...'
+        : visible?.status === 'success' ? 'Ports OK'
+          : visible?.status === 'failed' ? 'Ports Failed' : 'Check Ports'}</span>
+      {visible?.status === 'running' ? <Loader2 size={12} className="spin" />
+        : visible?.status === 'success' ? <CheckCircle2 size={14} color="#069B68" />
+          : visible?.status === 'failed' ? <XCircle size={14} color="#E15252" />
+            : <Play size={10} fill="currentColor" />}
     </button>
     {visible && <span role={visible.status === 'failed' ? 'alert' : 'status'} className={visible.status === 'failed' ? 'cd-node-port-error' : undefined}>{visible.message}</span>}
   </div>;

@@ -128,7 +128,7 @@
 .add-services-precheck-log { max-height: 220px; overflow: auto; margin: 10px 0 0; padding: 12px; background: #080d18; color: #e5f1ff; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .cluster-services-menu { min-width: 240px; padding: 6px; background: white; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 6px 24px #0002; }
 .cluster-services-menu [role="menu"] { display: flex; flex-direction: column; gap: 2px; }
-.cluster-services-menu button[role="menuitem"] { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; min-height: 42px; padding: 10px 12px; background: white; border: 0; color: #36145d; cursor: pointer; border-radius: 5px; text-align: left; white-space: nowrap; }
+.cluster-services-menu button[role="menuitem"] { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; min-height: 42px; padding: 10px 12px; background: white; border: 0; color: #36145d; cursor: pointer; border-radius: 5px; text-align: left; white-space: nowrap; font-weight: 600; }
 .cluster-services-menu button[role="menuitem"] svg { flex: 0 0 15px; }
 .cluster-services-menu button:hover, .cluster-services-menu button:focus-visible { background: #faf5ff; }
 .cluster-services-menu button.danger { color: #b42318; }

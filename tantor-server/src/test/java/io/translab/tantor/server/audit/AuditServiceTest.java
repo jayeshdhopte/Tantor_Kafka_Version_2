@@ -13,6 +13,69 @@ import static org.mockito.Mockito.*;
 class AuditServiceTest {
 
     @Test
+    void readinessRequestIsNotReportedAsSuccessBeforeChecksComplete() {
+        var repository = mock(AuditLogRepository.class);
+        when(repository.saveAndFlush(any(AuditLog.class))).thenAnswer(call -> call.getArgument(0));
+        var service = new AuditService(repository, new ObjectMapper());
+        service.record("PREREQUISITE", "ADD_NODE_READINESS_REQUESTED", "HOST", "candidate",
+                null, "REQUESTED", null, null, null, Map.of("taskId", "preview"));
+        var event = org.mockito.ArgumentCaptor.forClass(AuditLog.class);
+        verify(repository).saveAndFlush(event.capture());
+        assertThat(event.getValue().getStatus()).isEqualTo("REQUESTED");
+    }
+
+    @Test
+    void readinessAuditUsesActualOutcomeAndRetainsFailureEvidence() {
+        for (String outcome : java.util.List.of("PASS", "BLOCKED", "STALE", "EXPIRED")) {
+            var repository = mock(AuditLogRepository.class);
+            var mapper = new ObjectMapper().findAndRegisterModules();
+            var service = new AuditService(repository, mapper);
+            var taskId = java.util.UUID.randomUUID();
+            var event = new AuditLog();
+            event.setStatus("REQUESTED");
+            event.setCreatedBy("operator-1");
+            event.setDetails("{\"role\":\"broker\"}");
+            when(repository.saveAndFlush(any(AuditLog.class))).thenAnswer(call -> call.getArgument(0));
+            when(repository.findPendingAddNodeReadiness(taskId.toString())).thenReturn(java.util.Optional.of(event));
+            var checks = java.util.List.of(new io.translab.tantor.server.dto.AddNodeReadiness.Check(
+                    "B11", "Client route", "BROKER", "PASS".equals(outcome) ? "PASS" : "BLOCKED",
+                    "Reachable", "Route unavailable", "Check routing", java.time.Instant.now(), "AGENT"));
+            service.completeAddNodeReadiness(taskId, outcome, checks);
+            var result = org.mockito.ArgumentCaptor.forClass(AuditLog.class);
+            verify(repository).saveAndFlush(result.capture());
+            assertThat(result.getValue().getAction()).isEqualTo("ADD_NODE_READINESS_COMPLETED");
+            assertThat(result.getValue().getCreatedBy()).isEqualTo("operator-1");
+            assertThat(result.getValue().getStatus()).isEqualTo("PASS".equals(outcome) ? "SUCCESS" : "FAILED");
+            assertThat(result.getValue().getDetails()).contains("\"readinessStatus\":\"" + outcome + "\"", "\"role\":\"broker\"");
+            assertThat(mapperRead(mapper, result.getValue().getDetails()).path("blockingChecks").size())
+                    .isEqualTo("PASS".equals(outcome) ? 0 : 1);
+            assertThat(event.getStatus()).isEqualTo("REQUESTED");
+            assertThat(event.getDetails()).isEqualTo("{\"role\":\"broker\"}");
+        }
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode mapperRead(ObjectMapper mapper, String value) {
+        try { return mapper.readTree(value); }
+        catch (Exception error) { throw new AssertionError(error); }
+    }
+
+    @Test
+    void pollingDoesNotCompleteRunningOrAlreadyCompletedReadinessAgain() {
+        var repository = mock(AuditLogRepository.class);
+        var service = new AuditService(repository, new ObjectMapper());
+        var id = java.util.UUID.randomUUID();
+        service.completeAddNodeReadiness(id, "RUNNING", java.util.List.of());
+        verifyNoInteractions(repository);
+        when(repository.findPendingAddNodeReadiness(id.toString())).thenReturn(java.util.Optional.empty());
+        service.completeAddNodeReadiness(id, "PASS", java.util.List.of());
+        verify(repository, never()).saveAndFlush(any());
+        when(repository.findPendingAddNodeReadiness(id.toString())).thenReturn(java.util.Optional.of(new AuditLog()));
+        when(repository.existsAddNodeReadinessResult(id.toString())).thenReturn(true);
+        service.completeAddNodeReadiness(id, "PASS", java.util.List.of());
+        verify(repository, never()).saveAndFlush(any());
+    }
+
+    @Test
     void configurationAuditDisplaysTheChangeIdInsteadOfReplacingItWithClusterId() {
         AuditService service = new AuditService(mock(AuditLogRepository.class), new ObjectMapper());
         AuditLog event = new AuditLog();

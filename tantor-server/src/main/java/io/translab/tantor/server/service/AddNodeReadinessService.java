@@ -294,6 +294,7 @@ public class AddNodeReadinessService {
             var measured = checks.stream().map(Check::code).collect(java.util.stream.Collectors.toSet());
             String state = Instant.now().isAfter(expires) ? "EXPIRED" : stale ? "STALE" : pending ? "RUNNING"
                     : measured.containsAll(required) && checks.stream().allMatch(c -> "PASS".equals(c.status())) ? "PASS" : "BLOCKED";
+            audit.completeAddNodeReadiness(task.getId(), state, checks);
             var plan = mapper.readValue(parameters.get("readiness_request"), new TypeReference<Map<String, Object>>() {});
             plan.remove("peerProbes");
             return new Preview(task.getId(), cluster.getId(), host.getId(), parameters.get("readiness_context"), started, expires, state,
