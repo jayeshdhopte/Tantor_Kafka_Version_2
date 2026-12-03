@@ -136,7 +136,7 @@ func archiveFixture(t *testing.T, extra *tar.Header) []byte {
 	var raw bytes.Buffer
 	gz := gzip.NewWriter(&raw)
 	tw := tar.NewWriter(gz)
-	for _, name := range []string{"bin/kafka-run-class.sh", "bin/kafka-server-start.sh", "bin/kafka-storage.sh", "bin/kafka-metadata-quorum.sh", "libs/kafka_2.13-4.3.0.jar", "libs/kafka-clients-4.3.0.jar"} {
+	for _, name := range []string{"bin/kafka-run-class.sh", "bin/kafka-server-start.sh", "bin/kafka-storage.sh", "bin/kafka-metadata-quorum.sh", "libs/kafka_2.13-4.3.0.jar", "libs/kafka-clients-4.3.0.jar", "LICENSE", "config/controller.properties", "connect-plugins/example/README"} {
 		content := []byte(name)
 		if err := tw.WriteHeader(&tar.Header{Name: "kafka_2.13-4.3.0/" + name, Mode: 0644, Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
 			t.Fatal(err)
@@ -163,6 +163,11 @@ func TestManifestOnlyReadsBoundedCanonicalRegularDistributionFiles(t *testing.T)
 	m, err := Manifest(context.Background(), bytes.NewReader(raw), Digest(string(raw)), "4.3.0")
 	if err != nil || len(m.Files) != 6 {
 		t.Fatal(m, err)
+	}
+	for _, name := range []string{"LICENSE", "config/controller.properties", "connect-plugins/example/README"} {
+		if m.PackageFiles[name] != Digest(name) || m.Files[name] != "" {
+			t.Fatalf("archive entry %s is missing from the package manifest or was treated as a runtime library", name)
+		}
 	}
 	if _, err := Manifest(context.Background(), bytes.NewReader(raw), strings.Repeat("a", 64), "4.3.0"); err == nil {
 		t.Fatal("incorrect archive checksum accepted")

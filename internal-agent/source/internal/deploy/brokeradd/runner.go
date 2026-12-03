@@ -21,7 +21,6 @@ import (
 	"io.translab/tantor-agent/internal/deploy/kafka"
 	"io.translab/tantor-agent/internal/deploy/readiness"
 	"io.translab/tantor-agent/internal/executor"
-	"io.translab/tantor-agent/pkg/logrotation"
 )
 
 type Receipt struct {
@@ -121,11 +120,16 @@ func run(ctx context.Context, command, hostID, base string, params map[string]st
 	if readErr != nil && !os.IsNotExist(readErr) {
 		return "", readErr
 	}
+	owner, err := layout.ReadPackageOwner(dir, digest)
+	if err != nil {
+		return "", err
+	}
+	support := layout.AddedSupportFiles(configPath, p.RuntimeHome(), unitName, "broker", p.LogPath, false, owner != nil)
 	if command == "INSPECT_ADD_BROKER" {
 		if os.IsNotExist(readErr) {
 			receipt.Phase = "ABSENT"
 		} else if receipt.Phase == "CLAIMED" {
-			for file, content := range map[string]string{configPath: properties, unitPath: unitContent(p, configPath, dir, options), filepath.Join(filepath.Dir(configPath), "log4j2.xml"): logrotation.KafkaLog4j2(p.LogPath, unitName+".log")} {
+			for file, content := range map[string]string{configPath: properties, unitPath: unitContent(p, configPath, support, options), support.LogConfig: support.LogContents} {
 				if _, e := os.Lstat(file); e == nil {
 					if e = exactFile(file, content); e != nil {
 						return "", e
@@ -138,13 +142,13 @@ func run(ctx context.Context, command, hostID, base string, params map[string]st
 			if err = exactFile(configPath, properties); err != nil {
 				return "", err
 			}
-			if err = exactFile(unitPath, unitContent(p, configPath, dir, options)); err != nil {
+			if err = exactFile(unitPath, unitContent(p, configPath, support, options)); err != nil {
 				return "", err
 			}
-			if err = verifyJmx(filepath.Dir(configPath), options); err != nil {
+			if err = verifyJmx(support, options); err != nil {
 				return "", err
 			}
-			if err = exactFile(filepath.Join(filepath.Dir(configPath), "log4j2.xml"), logrotation.KafkaLog4j2(p.LogPath, unitName+".log")); err != nil {
+			if err = exactFile(support.LogConfig, support.LogContents); err != nil {
 				return "", err
 			}
 		}
@@ -174,21 +178,44 @@ func run(ctx context.Context, command, hostID, base string, params map[string]st
 				return "", err
 			}
 		}
+		if owner == nil && p.DeploymentSettings != nil {
+			if err = layout.CheckPackageTarget(p.InstallPath, filepath.Dir(configPath), base, unitRoot, p.ParcelDir, p.JavaHome); err != nil {
+				return "", err
+			}
+			owner, err = layout.ClaimPackage(dir, digest, p.RuntimeUser)
+			if err != nil {
+				return "", err
+			}
+			support = layout.AddedSupportFiles(configPath, p.RuntimeHome(), unitName, "broker", p.LogPath, false, true)
+		}
 		if err = save(receiptPath, receipt); err != nil {
 			return "", err
 		}
 	}
 	if p.DeploymentSettings != nil {
-		if err = layout.PrepareRuntime(ctx, filepath.Join(p.ParcelDir, "kafka", p.KafkaVersion), p.InstallPath); err != nil {
+		parcel := filepath.Join(p.ParcelDir, "kafka", p.KafkaVersion)
+		switch {
+		case owner == nil:
+			err = layout.PrepareRuntime(ctx, parcel, p.InstallPath)
+		case receipt.Phase == "CLAIMED":
+			generated := map[string]bool{configPath: true, support.LogConfig: true}
+			if options.JmxPort > 0 {
+				generated[support.JmxJar], generated[support.JmxConfig] = true, true
+			}
+			err = owner.PreparePackage(ctx, parcel, p.InstallPath, generated)
+		default:
+			err = layout.VerifyRuntime(ctx, parcel, p.InstallPath)
+		}
+		if err != nil {
 			return "", err
 		}
 	}
-	unit := unitContent(p, configPath, dir, options)
+	unit := unitContent(p, configPath, support, options)
 	if receipt.Phase != "CLAIMED" {
-		if err = exactFile(filepath.Join(filepath.Dir(configPath), "log4j2.xml"), logrotation.KafkaLog4j2(p.LogPath, unitName+".log")); err != nil {
+		if err = exactFile(support.LogConfig, support.LogContents); err != nil {
 			return "", err
 		}
-		if err = verifyJmx(filepath.Dir(configPath), options); err != nil {
+		if err = verifyJmx(support, options); err != nil {
 			return "", err
 		}
 	}
@@ -223,14 +250,45 @@ func run(ctx context.Context, command, hostID, base string, params map[string]st
 		if err = layout.CreateRuntimeDirectory(filepath.Dir(configPath)); err != nil {
 			return "", err
 		}
-		if err = prepareJmx(filepath.Dir(configPath), options, downloaders); err != nil {
+		if owner != nil {
+			if strings.HasPrefix(filepath.Dir(configPath), p.InstallPath+"/") {
+				if err = owner.Directory(filepath.Dir(configPath)); err != nil {
+					return "", err
+				}
+			}
+			if err = owner.Directory(filepath.Dir(support.JmxJar)); err != nil {
+				return "", err
+			}
+			if options.JmxPort > 0 {
+				var download func(string, string) (string, error)
+				if len(downloaders) == 1 {
+					download = downloaders[0]
+				}
+				if err = owner.InstallExporter(dir, support.JmxJar, options.JmxArtifactID, options.JmxChecksum, download); err != nil {
+					return "", err
+				}
+			}
+			downloaders = nil
+		}
+		if err = prepareJmx(support, options, downloaders); err != nil {
 			return "", err
 		}
-		if err = writeOnce(filepath.Join(filepath.Dir(configPath), "log4j2.xml"), logrotation.KafkaLog4j2(p.LogPath, unitName+".log"), 0644); err != nil {
+		if err = writeOnce(support.LogConfig, support.LogContents, 0644); err != nil {
 			return "", err
 		}
 		if err = writeOnce(configPath, properties, 0644); err != nil {
 			return "", err
+		}
+		if owner != nil {
+			ownedFiles := []string{configPath, support.LogConfig}
+			if options.JmxPort > 0 {
+				ownedFiles = append(ownedFiles, support.JmxJar, support.JmxConfig)
+			}
+			for _, file := range ownedFiles {
+				if err = owner.File(file); err != nil {
+					return "", err
+				}
+			}
 		}
 		if err = writeOnce(unitPath, unit, 0644); err != nil {
 			return "", err
@@ -268,14 +326,14 @@ func run(ctx context.Context, command, hostID, base string, params map[string]st
 		if _, _, err = exec.Run(ctx, "runuser", "-u", p.RuntimeUser, "--", "bash", "-c",
 			`test -x "$1" && test -r "$2" && test -r "$3"`, "--",
 			filepath.Join(p.RuntimeHome(), "bin", "kafka-storage.sh"),
-			configPath, filepath.Join(filepath.Dir(configPath), "log4j2.xml")); err != nil {
+			configPath, support.LogConfig); err != nil {
 			return "", fmt.Errorf("broker runtime user cannot access the formatter or configuration: %w", err)
 		}
 		receipt.Phase = "FORMAT_INTENT"
 		if err = save(receiptPath, receipt); err != nil {
 			return "", err
 		}
-		args := []string{"-u", p.RuntimeUser, "--", "env", "JAVA_HOME=" + p.JavaHome, "KAFKA_HEAP_OPTS=" + layout.HeapOptions(p.DeploymentSettings, "broker", p.HeapXmx), "LOG_DIR=" + p.LogPath, "KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=" + filepath.Join(filepath.Dir(configPath), "log4j2.xml") + " -Dkafka.logs.dir=" + p.LogPath, "bash", filepath.Join(p.RuntimeHome(), "bin", "kafka-storage.sh"), "format", "--cluster-id", p.KafkaClusterID, "--config", configPath}
+		args := []string{"-u", p.RuntimeUser, "--", "env", "JAVA_HOME=" + p.JavaHome, "KAFKA_HEAP_OPTS=" + layout.HeapOptions(p.DeploymentSettings, "broker", p.HeapXmx), "LOG_DIR=" + p.LogPath, "KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=" + support.LogConfig + " -Dkafka.logs.dir=" + p.LogPath, "bash", filepath.Join(p.RuntimeHome(), "bin", "kafka-storage.sh"), "format", "--cluster-id", p.KafkaClusterID, "--config", configPath}
 		// Preserve the old frozen v1 adapter; v2 follows storage_format.yml,
 		// where --no-initial-controllers is reserved for a controller role.
 		if p.QuorumMode == "DYNAMIC" && p.SchemaVersion == "add-broker/v1" {
@@ -536,16 +594,12 @@ func save(path string, receipt Receipt) error {
 	defer dir.Close()
 	return dir.Sync()
 }
-func unitContent(p readiness.BrokerPlan, config, dir string, options ...RuntimeOptions) string {
-	opts := RuntimeOptions{LimitNofile: 100000}
-	if len(options) > 0 {
-		opts = options[0]
-	}
+func unitContent(p readiness.BrokerPlan, config string, support layout.AddedSupport, opts RuntimeOptions) string {
 	jmx := ""
 	if opts.JmxPort > 0 {
-		jmx = fmt.Sprintf("Environment=KAFKA_OPTS=-javaagent:%s=%d:%s\n", filepath.Join(filepath.Dir(config), "jmx.jar"), opts.JmxPort, filepath.Join(filepath.Dir(config), "jmx.yml"))
+		jmx = fmt.Sprintf("Environment=KAFKA_OPTS=-javaagent:%s=%d:%s\n", support.JmxJar, opts.JmxPort, support.JmxConfig)
 	}
-	return fmt.Sprintf("# Tantor Add Broker operation %s\n[Unit]\nDescription=Tantor Kafka broker %d\nAfter=network-online.target\n[Service]\nType=simple\nUser=%s\nEnvironment=JAVA_HOME=%s\n%s\nEnvironment=LOG_DIR=%s\nEnvironment=\"KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=%s/log4j2.xml -Dkafka.logs.dir=%s\"\n%sExecStart=%s/bin/kafka-server-start.sh %s\nRestart=no\nLimitNOFILE=%d\n[Install]\nWantedBy=multi-user.target\n", p.OperationID, p.NodeID, p.RuntimeUser, p.JavaHome, layout.HeapEnvironment(p.DeploymentSettings, "broker", p.HeapXmx), p.LogPath, filepath.Dir(config), p.LogPath, jmx, p.RuntimeHome(), config, opts.LimitNofile)
+	return fmt.Sprintf("# Tantor Add Broker operation %s\n[Unit]\nDescription=Tantor Kafka broker %d\nAfter=network-online.target\n[Service]\nType=simple\nUser=%s\nEnvironment=JAVA_HOME=%s\n%s\nEnvironment=LOG_DIR=%s\nEnvironment=\"KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=%s -Dkafka.logs.dir=%s\"\n%sExecStart=%s/bin/kafka-server-start.sh %s\nRestart=no\nLimitNOFILE=%d\n[Install]\nWantedBy=multi-user.target\n", p.OperationID, p.NodeID, p.RuntimeUser, p.JavaHome, layout.HeapEnvironment(p.DeploymentSettings, "broker", p.HeapXmx), p.LogPath, support.LogConfig, p.LogPath, jmx, p.RuntimeHome(), config, opts.LimitNofile)
 }
 
 type RuntimeOptions struct {
@@ -577,21 +631,21 @@ func jarHash(path string) (string, error) {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
 }
-func verifyJmx(dir string, options RuntimeOptions) error {
+func verifyJmx(support layout.AddedSupport, options RuntimeOptions) error {
 	if options.JmxPort == 0 {
 		return nil
 	}
-	hash, err := jarHash(filepath.Join(dir, "jmx.jar"))
+	hash, err := jarHash(support.JmxJar)
 	if err != nil || hash != options.JmxChecksum {
 		return fmt.Errorf("approved JMX exporter checksum mismatch")
 	}
-	return exactFile(filepath.Join(dir, "jmx.yml"), kafka.JmxConfigTemplate)
+	return exactFile(support.JmxConfig, kafka.JmxConfigTemplate)
 }
-func prepareJmx(dir string, options RuntimeOptions, downloaders []func(string, string) (string, error)) error {
+func prepareJmx(support layout.AddedSupport, options RuntimeOptions, downloaders []func(string, string) (string, error)) error {
 	if options.JmxPort == 0 {
 		return nil
 	}
-	jar := filepath.Join(dir, "jmx.jar")
+	jar := support.JmxJar
 	if _, err := os.Lstat(jar); os.IsNotExist(err) {
 		if len(downloaders) != 1 {
 			return fmt.Errorf("approved exporter downloader is unavailable")
@@ -611,10 +665,10 @@ func prepareJmx(dir string, options RuntimeOptions, downloaders []func(string, s
 			return err
 		}
 	}
-	if err := writeOnce(filepath.Join(dir, "jmx.yml"), kafka.JmxConfigTemplate, 0644); err != nil {
+	if err := writeOnce(support.JmxConfig, kafka.JmxConfigTemplate, 0644); err != nil {
 		return err
 	}
-	return verifyJmx(dir, options)
+	return verifyJmx(support, options)
 }
 func validateProperties(p readiness.BrokerPlan, raw string) error {
 	props := map[string]string{}

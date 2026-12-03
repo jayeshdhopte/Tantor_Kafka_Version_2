@@ -123,6 +123,27 @@ func brokerTestFixture(t *testing.T, versions ...string) (readiness.BrokerPlan, 
 	tarFile := tar.NewWriter(gzipFile)
 	tarFile.WriteHeader(&tar.Header{Name: "kafka/bin/kafka-storage.sh", Mode: 0755, Size: int64(len(script))})
 	tarFile.Write(script)
+	for name, body := range map[string]string{
+		"LICENSE":                        "Distribution license\n",
+		"config/broker.properties":       "node.id=1\n",
+		"config/producer.properties":     "acks=all\n",
+		"connect-plugins/example/README": "Connector contents\n",
+		"site-docs/index.html":           "Kafka documentation\n",
+	} {
+		path := filepath.Join(installed, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := tarFile.WriteHeader(&tar.Header{Name: "kafka/" + name, Mode: 0644, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tarFile.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	tarFile.Close()
 	gzipFile.Close()
 	file.Close()
@@ -242,19 +263,58 @@ func TestStandardBrokerLayoutResumesWithoutReformatting(t *testing.T) {
 	root := filepath.Dir(base)
 	os.MkdirAll(filepath.Join(p.ParcelDir, "kafka", p.KafkaVersion, "libs"), 0755)
 	p.SchemaVersion = "add-broker/v3"
+	account, err := user.Lookup("nobody")
+	if err != nil {
+		t.Skip("nobody unavailable")
+	}
+	p.RuntimeUser = account.Username
 	p.DeploymentSettings = &layout.Settings{InstallPath: p.InstallPath, ConfigDirectory: filepath.Join(p.InstallPath, "config"), JavaHome: p.JavaHome, RuntimeUser: p.RuntimeUser, BrokerDataPaths: p.DataPaths, BrokerLogPath: p.LogPath, BrokerHeapXmx: p.HeapXmx, ControllerDataPaths: []string{filepath.Join(root, "controller-data")}, ControllerMetadataPath: filepath.Join(root, "controller-metadata"), ControllerLogPath: filepath.Join(root, "controller-log"), ControllerHeapXmx: "512M"}
 	raw, _ := json.Marshal(p)
 	params["broker_plan"] = string(raw)
-	params["plan_digest"] = Digest(string(raw), params["server_properties"])
+	exporter := []byte("approved exporter test fixture")
+	checksum := sha256.Sum256(exporter)
+	options, err := json.Marshal(RuntimeOptions{JmxArtifactID: "12345678-1234-1234-1234-123456789def", JmxChecksum: hex.EncodeToString(checksum[:]), JmxPort: 7071, LimitNofile: 100000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	params["runtime_options"] = string(options)
+	params["plan_digest"] = DigestRuntime(string(raw), params["server_properties"], string(options))
 	e := &fakeBrokerExecutor{plan: p, loseResult: true}
 	ctx := context.Background()
-	if _, err := run(ctx, "PREPARE_ADD_BROKER", p.HostID, base, params, e, config, units); err != nil {
+	download := func(_ string, path string) (string, error) { return "", os.WriteFile(path, exporter, 0600) }
+	if _, err := run(ctx, "PREPARE_ADD_BROKER", p.HostID, base, params, e, config, units, download); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(p.InstallPath, "config", "broker.properties")
 	unit, err := os.ReadFile(filepath.Join(units, "broker.service"))
 	if err != nil || !strings.Contains(string(unit), path) || !strings.Contains(string(unit), p.InstallPath+"/bin/kafka-server-start.sh") {
 		t.Fatal("nonstandard service", err)
+	}
+	if !strings.Contains(string(unit), p.InstallPath+"/jmx/jmx_prometheus_javaagent.jar=7071:"+p.InstallPath+"/jmx/jmx_config.yml") ||
+		!strings.Contains(string(unit), p.InstallPath+"/config/tantor-broker-log4j2.xml") {
+		t.Fatal("standard JMX or Log4j configuration is missing from the service")
+	}
+	for name, want := range map[string]string{
+		"LICENSE":                          "Distribution license\n",
+		"config/broker.properties":         params["server_properties"],
+		"config/producer.properties":       "acks=all\n",
+		"connect-plugins/example/README":   "Connector contents\n",
+		"site-docs/index.html":             "Kafka documentation\n",
+		"jmx/jmx_prometheus_javaagent.jar": string(exporter),
+	} {
+		path := filepath.Join(p.InstallPath, name)
+		body, err := os.ReadFile(path)
+		if err != nil || string(body) != want {
+			t.Fatalf("installed %s differs: %v", name, err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stat := info.Sys().(*syscall.Stat_t)
+		if fmt.Sprint(stat.Uid) != account.Uid || fmt.Sprint(stat.Gid) != account.Gid {
+			t.Fatalf("incorrect ownership for %s", path)
+		}
 	}
 	if _, err := run(ctx, "FORMAT_ADD_BROKER", p.HostID, base, params, e, config, units); err == nil {
 		t.Fatal("callback loss not exercised")

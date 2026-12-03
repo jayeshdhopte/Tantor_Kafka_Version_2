@@ -13,8 +13,8 @@ import (
 	"testing"
 
 	"io.translab/tantor-agent/internal/config"
+	"io.translab/tantor-agent/internal/deploy/layout"
 	"io.translab/tantor-agent/pkg/api"
-	"io.translab/tantor-agent/pkg/logrotation"
 )
 
 type addedCleanupExecutor struct {
@@ -41,9 +41,10 @@ func TestAddedCleanupOwnsBothRolesAndRecoversAfterPartialCompletion(t *testing.T
 		t.Skip("root receipt ownership required")
 	}
 	t.Setenv("TMPDIR", "/var/tmp")
-	for _, variant := range []string{"add-broker", "add-expansion", "standard-broker", "standard-expansion"} {
-		family := strings.Replace(variant, "standard-", "add-", 1)
-		standard := strings.HasPrefix(variant, "standard-")
+	for _, variant := range []string{"add-broker", "add-expansion", "standard-broker", "standard-expansion", "full-broker", "full-expansion"} {
+		full := strings.HasPrefix(variant, "full-")
+		standard := full || strings.HasPrefix(variant, "standard-")
+		family := "add-" + strings.SplitN(variant, "-", 2)[1]
 		t.Run(variant, func(t *testing.T) {
 			root := t.TempDir()
 			configs := filepath.Join(root, "config")
@@ -73,6 +74,18 @@ func TestAddedCleanupOwnsBothRolesAndRecoversAfterPartialCompletion(t *testing.T
 				write(filepath.Join(install, "bin", "kafka-server-start.sh"), "approved script")
 				write(filepath.Join(install, "libs", "kafka.jar"), "approved Kafka jar")
 			}
+			digest := strings.Repeat("a", 64)
+			if full {
+				for _, path := range []string{"shared.jar", "LICENSE", "config/producer.properties", "connect-plugins/sample/README"} {
+					write(filepath.Join(parcel, path), "approved package content")
+					write(filepath.Join(install, path), "approved package content")
+				}
+			}
+			retained := ""
+			if variant == "full-expansion" {
+				retained = filepath.Join(install, "config", "config-backup", "controller.properties", "backup")
+				write(retained, "retained configuration backup")
+			}
 			roles := []string{"broker"}
 			if family == "add-expansion" {
 				roles = append(roles, "controller")
@@ -99,22 +112,18 @@ func TestAddedCleanupOwnsBothRolesAndRecoversAfterPartialCompletion(t *testing.T
 				header := "# Tantor Add Broker operation " + op
 				receiptPath := filepath.Join(state, "broker-addition", op, "receipt.json")
 				schema := "add-broker/v1"
-				prefix := ""
-				logName := strings.TrimSuffix(unit, ".service") + ".log"
 				if family == "add-expansion" {
 					header = "# Tantor quorum expansion " + op
 					receiptPath = filepath.Join(state, "quorum-expansion", op, role+".json")
 					schema = "add-quorum-candidate/v1"
-					prefix = role + "-"
-					logName = unit + ".log"
 				}
 				write(filepath.Join(units, unit), header+"\n[Service]\nEnvironment=LOG_DIR="+logs+"\nExecStart="+home+"/bin/kafka-server-start.sh "+cfg+"\n")
-				for filename, body := range map[string]string{
-					"log4j2.xml": logrotation.KafkaLog4j2(logs, logName),
-					"jmx.jar":    "approved exporter",
-					"jmx.yml":    JmxConfigTemplate,
+				support := layout.AddedSupportFiles(cfg, home, unit, role, logs, family == "add-expansion", full)
+				for path, body := range map[string]string{
+					support.LogConfig: support.LogContents,
+					support.JmxJar:    "approved exporter",
+					support.JmxConfig: JmxConfigTemplate,
 				} {
-					path := filepath.Join(filepath.Dir(cfg), prefix+filename)
 					write(path, body)
 					generated = append(generated, path)
 				}
@@ -124,6 +133,22 @@ func TestAddedCleanupOwnsBothRolesAndRecoversAfterPartialCompletion(t *testing.T
 				}
 				body, _ := json.Marshal(receipt)
 				write(receiptPath, string(body))
+				if full {
+					if index == 0 {
+						if _, err := layout.ClaimPackage(filepath.Dir(receiptPath), digest, "nobody"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					owner, err := layout.ReadPackageOwner(filepath.Dir(receiptPath), digest)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, file := range []string{cfg, support.LogConfig, support.JmxJar, support.JmxConfig} {
+						if err := owner.File(file); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
 				plan.Processes = append(plan.Processes, addedCleanupProcess{OperationID: op, PlanDigest: strings.Repeat("a", 64), HostID: "host-a", Role: role, NodeID: nodeID, Unit: unit, ConfigPath: cfg, KafkaClusterID: kafkaID, DataPaths: []string{data}, LogPath: logs, RuntimeHome: parcel, InstallPath: install, JmxChecksum: cleanupHash([]byte("approved exporter"))})
 			}
 			cfg := &config.Config{}
@@ -144,7 +169,13 @@ func TestAddedCleanupOwnsBothRolesAndRecoversAfterPartialCompletion(t *testing.T
 				t.Fatal("preflight failure stopped a unit")
 			}
 			write(meta, string(original))
-			if standard {
+			if full {
+				write(filepath.Join(install, "LICENSE"), "modified")
+				if _, err := deployer.cleanAddedNodesAt(context.Background(), task, configs, units); err == nil || !strings.Contains(err.Error(), "package file changed") || len(executor.commands) != 0 {
+					t.Fatalf("changed full package did not block cleanup: %v", err)
+				}
+				write(filepath.Join(install, "LICENSE"), "approved package content")
+			} else if standard {
 				foreign := filepath.Join(install, "libs", "foreign.jar")
 				write(foreign, "unowned")
 				if _, err := deployer.cleanAddedNodesAt(context.Background(), task, configs, units); err == nil || !strings.Contains(err.Error(), "unexpected installed runtime entry") || len(executor.commands) != 0 {
@@ -170,7 +201,14 @@ func TestAddedCleanupOwnsBothRolesAndRecoversAfterPartialCompletion(t *testing.T
 					t.Fatalf("generated file remains: %s", path)
 				}
 			}
-			if standard {
+			if retained != "" {
+				if body, err := os.ReadFile(retained); err != nil || string(body) != "retained configuration backup" {
+					t.Fatalf("configuration backup was removed: %v", err)
+				}
+				if _, err := os.Lstat(filepath.Join(install, "LICENSE")); !os.IsNotExist(err) {
+					t.Fatal("packaged license was left behind")
+				}
+			} else if standard {
 				if _, err := os.Lstat(install); !os.IsNotExist(err) {
 					t.Fatalf("owned installation remains: %s", install)
 				}

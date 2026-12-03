@@ -136,7 +136,15 @@ func validateAddedConfigAt(task *api.Task, dataDir, hostID, configRoot, unitRoot
 	if starts != 1 {
 		return reject()
 	}
-	configBytes, err := readAddedOwned(requested, 1048576)
+	owner, err := layout.ReadPackageOwner(filepath.Dir(receiptPath), receipt.PlanDigest)
+	if err != nil {
+		return "", err
+	}
+	expectedUID := 0
+	if owner != nil {
+		expectedUID = owner.UID
+	}
+	configBytes, err := readAddedOwned(requested, 1048576, expectedUID)
 	if err != nil {
 		return "", err
 	}
@@ -162,8 +170,8 @@ func validateAddedConfigAt(task *api.Task, dataDir, hostID, configRoot, unitRoot
 	return requested, nil
 }
 
-func readAddedOwned(path string, limit int64) ([]byte, error) {
-	file, err := openAddedOwned(path, limit)
+func readAddedOwned(path string, limit int64, allowedUID ...int) ([]byte, error) {
+	file, err := openAddedOwned(path, limit, allowedUID...)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +183,7 @@ func readAddedOwned(path string, limit int64) ([]byte, error) {
 	return raw, nil
 }
 
-func openAddedOwned(path string, limit int64) (*os.File, error) {
+func openAddedOwned(path string, limit int64, allowedUID ...int) (*os.File, error) {
 	actual, err := filepath.EvalSymlinks(path)
 	if err != nil || actual != path {
 		return nil, fmt.Errorf("added-node file must have a canonical, non-symlink path")
@@ -191,7 +199,8 @@ func openAddedOwned(path string, limit int64) (*os.File, error) {
 		return nil, err
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || stat.Uid != 0 || stat.Nlink != 1 || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > limit {
+	owned := ok && (stat.Uid == 0 || len(allowedUID) == 1 && int(stat.Uid) == allowedUID[0])
+	if !owned || stat.Nlink != 1 || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > limit {
 		file.Close()
 		return nil, fmt.Errorf("added-node file ownership or size is unsafe")
 	}

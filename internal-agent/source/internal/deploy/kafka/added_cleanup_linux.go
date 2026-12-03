@@ -19,7 +19,6 @@ import (
 	"io.translab/tantor-agent/internal/deploy/layout"
 	"io.translab/tantor-agent/internal/taskvalidate"
 	"io.translab/tantor-agent/pkg/api"
-	"io.translab/tantor-agent/pkg/logrotation"
 )
 
 type addedCleanupProcess struct {
@@ -136,8 +135,10 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 	paths := []string{}
 	units := map[string]bool{}
 	files := map[string]int64{}
+	fileUIDs := map[string]int{}
 	configDirs := map[string]bool{}
 	installed := map[string]string{}
+	fullPackages := map[string]string{}
 	for _, p := range plan.Processes {
 		if p.HostID != plan.HostID || !addedOperation.MatchString(p.OperationID) || (p.Unit != "tantor-kafka-"+p.Role+"-"+strconv.Itoa(p.NodeID)+".service" && p.Unit != p.Role+".service") || units[p.Unit] || p.Role != "broker" && p.Role != "controller" || len(p.DataPaths) < 1 || len(p.DataPaths) > 16 {
 			return "", fmt.Errorf("ambiguous cleanup process ownership")
@@ -181,6 +182,17 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 		files[unitPath] = 131072
 		support := map[string]string{}
 		home := p.RuntimeHome
+		receiptPath := filepath.Join(d.cfg.Paths.DataDir, "quorum-expansion", p.OperationID, p.Role+".json")
+		if parts[0] == "add-broker" {
+			receiptPath = filepath.Join(d.cfg.Paths.DataDir, "broker-addition", p.OperationID, "receipt.json")
+		}
+		owner, err := layout.ReadPackageOwner(filepath.Dir(receiptPath), p.PlanDigest)
+		if err != nil {
+			return "", err
+		}
+		if owner != nil && (!fullCleanup || p.InstallPath == "") {
+			return "", fmt.Errorf("full package cleanup requires its receipt-backed install path")
+		}
 		if fullCleanup {
 			if !layout.Approved(p.RuntimeHome) || (p.InstallPath != "") != (p.Unit == p.Role+".service") {
 				return "", fmt.Errorf("invalid frozen runtime scope")
@@ -194,23 +206,28 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 					return "", fmt.Errorf("active install has conflicting parcel references")
 				}
 				installed[home] = p.RuntimeHome
+				if owner != nil {
+					fullPackages[home] = p.OperationID
+				}
 			}
-			prefix := ""
-			logName := strings.TrimSuffix(p.Unit, ".service") + ".log"
-			if parts[0] == "add-expansion" {
-				prefix = p.Role + "-"
-				logName = p.Unit + ".log"
-			}
-			support[filepath.Join(configParent, prefix+"log4j2.xml")] = cleanupHash([]byte(logrotation.KafkaLog4j2(p.LogPath, logName)))
+			layoutFiles := layout.AddedSupportFiles(p.ConfigPath, home, p.Unit, p.Role, p.LogPath, parts[0] == "add-expansion", owner != nil)
+			support[layoutFiles.LogConfig] = cleanupHash([]byte(layoutFiles.LogContents))
 			if p.JmxChecksum != "" {
-				jar := filepath.Join(configParent, prefix+"jmx.jar")
+				jar := layoutFiles.JmxJar
 				support[jar] = p.JmxChecksum
 				files[jar] = 128 * 1024 * 1024
-				support[filepath.Join(configParent, prefix+"jmx.yml")] = cleanupHash([]byte(JmxConfigTemplate))
+				support[layoutFiles.JmxConfig] = cleanupHash([]byte(JmxConfigTemplate))
+			}
+			if owner != nil {
+				fileUIDs[p.ConfigPath] = owner.UID
+				configDirs[filepath.Dir(layoutFiles.JmxJar)] = true
 			}
 			for path := range support {
 				if files[path] == 0 {
 					files[path] = 1048576
+				}
+				if owner != nil {
+					fileUIDs[path] = owner.UID
 				}
 			}
 			if p.InstallPath == "" || strings.HasPrefix(configParent, p.InstallPath+"/") {
@@ -221,10 +238,6 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 			task := &api.Task{Parameters: map[string]string{"config_path": p.ConfigPath, "role": p.Role, "node_id": strconv.Itoa(p.NodeID), "service_name": p.Unit}}
 			if _, e := validateAddedConfigAt(task, d.cfg.Paths.DataDir, plan.HostID, configRoot, unitRoot); e != nil {
 				return "", e
-			}
-			receiptPath := filepath.Join(d.cfg.Paths.DataDir, "quorum-expansion", p.OperationID, p.Role+".json")
-			if parts[0] == "add-broker" {
-				receiptPath = filepath.Join(d.cfg.Paths.DataDir, "broker-addition", p.OperationID, "receipt.json")
 			}
 			body, e := readAddedOwned(receiptPath, 32768)
 			if e != nil {
@@ -237,7 +250,7 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 			if json.Unmarshal(body, &receipt) != nil || receipt.PlanDigest != p.PlanDigest || receipt.KafkaClusterID != p.KafkaClusterID {
 				return "", fmt.Errorf("cleanup receipt digest or cluster identity changed")
 			}
-			configBytes, e := readAddedOwned(p.ConfigPath, 1048576)
+			configBytes, e := readAddedOwned(p.ConfigPath, 1048576, fileUIDs[p.ConfigPath])
 			if e != nil {
 				return "", e
 			}
@@ -259,7 +272,7 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 				return "", fmt.Errorf("active runtime differs from the owned unit")
 			}
 			for path, expected := range support {
-				if actual, e := addedOwnedFileHash(path, files[path]); e != nil || actual != expected {
+				if actual, e := addedOwnedFileHash(path, files[path], fileUIDs[path]); e != nil || actual != expected {
 					return "", fmt.Errorf("cannot verify generated Kafka file %s", path)
 				}
 				journal.FileHashes[path] = expected
@@ -290,6 +303,11 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 			journal.FileHashes[unitPath] = cleanupHash(unitBytes)
 		}
 	}
+	generated := map[string]bool{}
+	for path := range files {
+		generated[path] = true
+	}
+	packageRemovers := map[string]func() error{}
 	for home, parcel := range installed {
 		for _, path := range paths {
 			if cleanupOverlap(path, home) {
@@ -304,6 +322,19 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 				}
 			}
 		}
+		if operation := fullPackages[home]; operation != "" {
+			for _, process := range plan.Processes {
+				if process.InstallPath == home && process.OperationID != operation {
+					return "", fmt.Errorf("different operations claim the same Kafka installation")
+				}
+			}
+			remove, err := layout.PackageCleanup(ctx, parcel, home, generated, journal.Removing[home])
+			if err != nil {
+				return "", fmt.Errorf("cannot verify complete Kafka package %s: %w", home, err)
+			}
+			packageRemovers[home] = remove
+			continue
+		}
 		verify := layout.VerifyRuntime
 		if journal.Removing[filepath.Join(home, "bin")] || journal.Removing[filepath.Join(home, "libs")] {
 			verify = layout.VerifyRemainingRuntime
@@ -313,7 +344,9 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 		}
 	}
 	for home := range installed {
-		paths = append(paths, filepath.Join(home, "bin"), filepath.Join(home, "libs"))
+		if fullPackages[home] == "" {
+			paths = append(paths, filepath.Join(home, "bin"), filepath.Join(home, "libs"))
+		}
 	}
 	if !journal.Validated {
 		journal.Validated = true
@@ -328,7 +361,7 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 		if _, e := os.Lstat(path); os.IsNotExist(e) && journal.Removing[path] && journal.Stopped {
 			continue
 		}
-		hash, e := addedOwnedFileHash(path, limit)
+		hash, e := addedOwnedFileHash(path, limit, fileUIDs[path])
 		if e != nil || hash != journal.FileHashes[path] {
 			return "", fmt.Errorf("validated cleanup file changed: %s", path)
 		}
@@ -390,6 +423,15 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 			return "", err
 		}
 	}
+	for home, remove := range packageRemovers {
+		journal.Removing[home] = true
+		if err = save(); err != nil {
+			return "", err
+		}
+		if err = remove(); err != nil {
+			return "", fmt.Errorf("remove added-node Kafka package %s: %w", home, err)
+		}
+	}
 	for dir := range configDirs {
 		if err := removeEmptyCleanupDirectory(dir); err != nil {
 			return "", err
@@ -430,8 +472,8 @@ func removeEmptyCleanupDirectory(path string) error {
 	return nil
 }
 
-func addedOwnedFileHash(path string, limit int64) (string, error) {
-	file, err := openAddedOwned(path, limit)
+func addedOwnedFileHash(path string, limit int64, uid int) (string, error) {
+	file, err := openAddedOwned(path, limit, uid)
 	if err != nil {
 		return "", err
 	}

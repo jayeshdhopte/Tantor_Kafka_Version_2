@@ -204,3 +204,39 @@ func verifyRuntimePayload(ctx context.Context, m ArtifactManifest, home string) 
 	}
 	return nil
 }
+
+func verifyPackagePayload(ctx context.Context, manifest ArtifactManifest, home string) error {
+	if err := noLinks(home); err != nil {
+		return err
+	}
+	count := 0
+	err := filepath.WalkDir(home, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		relative, err := filepath.Rel(home, path)
+		if err != nil {
+			return err
+		}
+		expected := manifest.PackageFiles[relative]
+		if expected == "" || !entry.Type().IsRegular() {
+			return fmt.Errorf("unapproved Kafka package file: %s", relative)
+		}
+		actual, err := fileSHA256(ctx, path, 256<<20)
+		if err != nil || actual != expected {
+			return fmt.Errorf("Kafka package file differs from approved distribution: %s", relative)
+		}
+		count++
+		return nil
+	})
+	if err == nil && count != len(manifest.PackageFiles) {
+		return fmt.Errorf("approved Kafka package files are missing")
+	}
+	return err
+}

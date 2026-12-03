@@ -21,7 +21,6 @@ import (
 
 	"io.translab/tantor-agent/internal/deploy/kafka"
 	"io.translab/tantor-agent/internal/executor"
-	"io.translab/tantor-agent/pkg/logrotation"
 )
 
 func RunCandidate(ctx context.Context, hostID, base string, params map[string]string, e executor.Executor, download func(string, string) (string, error)) (string, error) {
@@ -61,6 +60,10 @@ func RunCandidate(ctx context.Context, hostID, base string, params map[string]st
 		return "", err
 	}
 	env := &nativeCandidateEnvironment{dir: dir, exec: e, download: download}
+	env.owner, err = layout.ReadPackageOwner(dir, params["plan_digest"])
+	if err != nil {
+		return "", err
+	}
 	if params["action"] == "VALIDATE" {
 		if err = env.ValidateArtifact(ctx, p); err != nil {
 			return "", err
@@ -80,6 +83,35 @@ func RunCandidate(ctx context.Context, hostID, base string, params map[string]st
 		}
 	}
 	action := params["action"]
+	if action == "PREPARE" && p.DeploymentSettings != nil && env.owner == nil {
+		fresh := true
+		for _, process := range p.Processes {
+			existing, err := env.LoadReceipt(process.Role)
+			if err != nil {
+				return "", err
+			}
+			fresh = fresh && existing == nil
+		}
+		if fresh {
+			if err := layout.CheckPackageTarget(p.RuntimeHome(), p.DeploymentSettings.ConfigDirectory, base, "/etc/systemd/system", p.ParcelDir, p.JavaHome); err != nil {
+				return "", err
+			}
+			checksum := ""
+			for _, process := range p.Processes {
+				if process.Runtime.JmxPort == 0 {
+					continue
+				}
+				if checksum != "" && checksum != process.Runtime.JmxChecksum {
+					return "", fmt.Errorf("co-located Kafka roles must use the same approved JMX exporter")
+				}
+				checksum = process.Runtime.JmxChecksum
+			}
+			env.owner, err = layout.ClaimPackage(dir, params["plan_digest"], p.RuntimeUser)
+			if err != nil {
+				return "", err
+			}
+		}
+	}
 	if action == "RECONCILE_FORMAT" {
 		// This action can only adopt an already matching format-intent outcome.
 		// It never enters the PREPARED branch that invokes the formatter.
@@ -110,6 +142,11 @@ type nativeCandidateEnvironment struct {
 	exec     executor.Executor
 	download func(string, string) (string, error)
 	manifest *ArtifactManifest
+	owner    *layout.PackageOwner
+}
+
+func (e *nativeCandidateEnvironment) support(p Plan, c Process) layout.AddedSupport {
+	return layout.AddedSupportFiles(p.ConfigPath(c.Role), p.RuntimeHome(), p.Unit(c.Role), c.Role, c.LogPath, true, e.owner != nil)
 }
 
 func (e *nativeCandidateEnvironment) LoadReceipt(role string) (*CandidateReceipt, error) {
@@ -205,7 +242,7 @@ func (e *nativeCandidateEnvironment) ValidateFresh(ctx context.Context, p Plan, 
 			return fmt.Errorf("candidate unit is not a regular owned file")
 		}
 		raw, err := readBounded(ctx, unitPath, 262144)
-		if err != nil || raw != candidateUnit(p, c) {
+		if err != nil || raw != candidateUnit(p, c, e.support(p, c)) {
 			return fmt.Errorf("candidate unit already exists outside this operation")
 		}
 	} else if !os.IsNotExist(err) {
@@ -246,13 +283,13 @@ func (e *nativeCandidateEnvironment) Observe(ctx context.Context, p Plan, c Proc
 	o.ConfigOwned = err == nil && raw == properties
 	unitPath := filepath.Join("/etc/systemd/system", p.Unit(c.Role))
 	raw, err = readBounded(ctx, unitPath, 262144)
-	o.UnitOwned = err == nil && raw == candidateUnit(p, c)
-	configDir := filepath.Dir(p.ConfigPath(c.Role))
-	raw, err = readBounded(ctx, filepath.Join(configDir, c.Role+"-log4j2.xml"), 262144)
-	o.ConfigOwned = o.ConfigOwned && err == nil && raw == logrotation.KafkaLog4j2(c.LogPath, p.Unit(c.Role)+".log")
+	support := e.support(p, c)
+	o.UnitOwned = err == nil && raw == candidateUnit(p, c, support)
+	raw, err = readBounded(ctx, support.LogConfig, 262144)
+	o.ConfigOwned = o.ConfigOwned && err == nil && raw == support.LogContents
 	if c.Runtime.JmxPort > 0 {
-		sum, err := fileSHA256(ctx, filepath.Join(configDir, c.Role+"-jmx.jar"), 128*1024*1024)
-		raw, readErr := readBounded(ctx, filepath.Join(configDir, c.Role+"-jmx.yml"), 262144)
+		sum, err := fileSHA256(ctx, support.JmxJar, 128*1024*1024)
+		raw, readErr := readBounded(ctx, support.JmxConfig, 262144)
 		o.ConfigOwned = o.ConfigOwned && err == nil && sum == c.Runtime.JmxChecksum && readErr == nil && raw == kafka.JmxConfigTemplate
 	}
 	matching, missing := 0, 0
@@ -337,7 +374,7 @@ func (e *nativeCandidateEnvironment) Observe(ctx context.Context, p Plan, c Proc
 	}
 	agents := map[string]string{}
 	if c.Runtime.JmxPort > 0 {
-		agents[filepath.Join(configDir, c.Role+"-jmx.jar")] = c.Runtime.JmxChecksum
+		agents[support.JmxJar] = c.Runtime.JmxChecksum
 	}
 	_, err = VerifyRuntime(ctx, *e.manifest, p.RuntimeHome(), p.ConfigPath(c.Role), strings.Split(strings.TrimSuffix(cmd, "\x00"), "\x00"), agents, diskRuntimeFiles{})
 	if err != nil {
@@ -377,20 +414,56 @@ func (e *nativeCandidateEnvironment) Prepare(ctx context.Context, p Plan, c Proc
 		}
 	}
 	if p.DeploymentSettings != nil {
-		if err := layout.PrepareRuntime(ctx, filepath.Join(p.ParcelDir, "kafka", p.KafkaVersion), p.RuntimeHome()); err != nil {
-			return err
+		parcel := filepath.Join(p.ParcelDir, "kafka", p.KafkaVersion)
+		if e.owner == nil {
+			if err := layout.PrepareRuntime(ctx, parcel, p.RuntimeHome()); err != nil {
+				return err
+			}
+		} else {
+			if e.manifest == nil {
+				return fmt.Errorf("approved Kafka package manifest is unavailable")
+			}
+			if err := verifyPackagePayload(ctx, *e.manifest, parcel); err != nil {
+				return err
+			}
+			generated := map[string]bool{}
+			for _, process := range p.Processes {
+				files := e.support(p, process)
+				generated[p.ConfigPath(process.Role)], generated[files.LogConfig] = true, true
+				if process.Runtime.JmxPort > 0 {
+					generated[files.JmxJar], generated[files.JmxConfig] = true, true
+				}
+			}
+			if err := e.owner.PreparePackage(ctx, parcel, p.RuntimeHome(), generated); err != nil {
+				return err
+			}
 		}
 	}
+	support := e.support(p, c)
 	configDir := filepath.Dir(p.ConfigPath(c.Role))
 	if err := configDirectory(configDir); err != nil {
 		return err
 	}
-	if err := writeExclusive(filepath.Join(configDir, c.Role+"-log4j2.xml"), logrotation.KafkaLog4j2(c.LogPath, p.Unit(c.Role)+".log"), 0644); err != nil {
+	if e.owner != nil {
+		if strings.HasPrefix(configDir, p.RuntimeHome()+"/") {
+			if err := e.owner.Directory(configDir); err != nil {
+				return err
+			}
+		}
+		if err := e.owner.Directory(filepath.Dir(support.JmxJar)); err != nil {
+			return err
+		}
+	}
+	if err := writeExclusive(support.LogConfig, support.LogContents, 0644); err != nil {
 		return err
 	}
 	if c.Runtime.JmxPort > 0 {
-		jar := filepath.Join(configDir, c.Role+"-jmx.jar")
-		if _, err := os.Lstat(jar); os.IsNotExist(err) {
+		jar := support.JmxJar
+		if e.owner != nil {
+			if err := e.owner.InstallExporter(e.dir, jar, c.Runtime.JmxArtifactID, c.Runtime.JmxChecksum, e.download); err != nil {
+				return err
+			}
+		} else if _, err := os.Lstat(jar); os.IsNotExist(err) {
 			if e.download == nil {
 				return fmt.Errorf("approved JMX artifact downloader unavailable")
 			}
@@ -405,7 +478,7 @@ func (e *nativeCandidateEnvironment) Prepare(ctx context.Context, p Plan, c Proc
 		if err := os.Chmod(jar, 0644); err != nil {
 			return err
 		}
-		if err := writeExclusive(filepath.Join(configDir, c.Role+"-jmx.yml"), kafka.JmxConfigTemplate, 0644); err != nil {
+		if err := writeExclusive(support.JmxConfig, kafka.JmxConfigTemplate, 0644); err != nil {
 			return err
 		}
 	}
@@ -416,7 +489,18 @@ func (e *nativeCandidateEnvironment) Prepare(ctx context.Context, p Plan, c Proc
 	if err = writeExclusive(p.ConfigPath(c.Role), properties, 0644); err != nil {
 		return err
 	}
-	if err = writeExclusive(filepath.Join("/etc/systemd/system", p.Unit(c.Role)), candidateUnit(p, c), 0644); err != nil {
+	if e.owner != nil {
+		ownedFiles := []string{p.ConfigPath(c.Role), support.LogConfig}
+		if c.Runtime.JmxPort > 0 {
+			ownedFiles = append(ownedFiles, support.JmxJar, support.JmxConfig)
+		}
+		for _, file := range ownedFiles {
+			if err := e.owner.File(file); err != nil {
+				return err
+			}
+		}
+	}
+	if err = writeExclusive(filepath.Join("/etc/systemd/system", p.Unit(c.Role)), candidateUnit(p, c, support), 0644); err != nil {
 		return err
 	}
 	// Clear systemd's cached not-found state before the ownership observation.
@@ -430,7 +514,7 @@ func (e *nativeCandidateEnvironment) Format(ctx context.Context, p Plan, c Proce
 			return err
 		}
 	}
-	return runKafkaCLI(ctx, p, c, "kafka-storage.sh", formatArguments(p, c, p.ConfigPath(c.Role))...)
+	return runKafkaCLI(ctx, p, c, e.support(p, c).LogConfig, "kafka-storage.sh", formatArguments(p, c, p.ConfigPath(c.Role))...)
 }
 func formatArguments(p Plan, c Process, config string) []string {
 	args := []string{"format", "--cluster-id", p.KafkaClusterID, "--config", config}
@@ -459,7 +543,7 @@ func (e *nativeCandidateEnvironment) Start(ctx context.Context, p Plan, c Proces
 	return waitReviewedJava(ctx, e.exec, p.Unit(c.Role), p.ConfigPath(c.Role))
 }
 func (e *nativeCandidateEnvironment) Admit(ctx context.Context, p Plan, c Process) error {
-	return runKafkaCLI(ctx, p, c, "kafka-metadata-quorum.sh", "--bootstrap-controller", strings.Join(p.ExistingControllers(), ","), "--command-config", p.ConfigPath(c.Role), "add-controller")
+	return runKafkaCLI(ctx, p, c, e.support(p, c).LogConfig, "kafka-metadata-quorum.sh", "--bootstrap-controller", strings.Join(p.ExistingControllers(), ","), "--command-config", p.ConfigPath(c.Role), "add-controller")
 }
 func storagePaths(c Process) []string {
 	out := append([]string{}, c.DataPaths...)
@@ -547,19 +631,18 @@ func configDirectory(dir string) error {
 	}
 	return layout.CreateRuntimeDirectory(dir)
 }
-func candidateUnit(p Plan, c Process) string {
+func candidateUnit(p Plan, c Process, support layout.AddedSupport) string {
 	config := p.ConfigPath(c.Role)
-	configDir := filepath.Dir(config)
 	jmx := ""
 	if c.Runtime.JmxPort > 0 {
-		jmx = fmt.Sprintf("Environment=KAFKA_OPTS=-javaagent:%s/%s-jmx.jar=%d:%s/%s-jmx.yml\n", configDir, c.Role, c.Runtime.JmxPort, configDir, c.Role)
+		jmx = fmt.Sprintf("Environment=KAFKA_OPTS=-javaagent:%s=%d:%s\n", support.JmxJar, c.Runtime.JmxPort, support.JmxConfig)
 	}
-	return fmt.Sprintf("# Tantor quorum expansion %s\n[Unit]\nDescription=Tantor Kafka %s %d\nAfter=network-online.target\n[Service]\nType=simple\nUser=%s\nEnvironment=JAVA_HOME=%s\n%s\nEnvironment=LOG_DIR=%s\nEnvironment=CLASSPATH=\nEnvironment=JAVA_TOOL_OPTIONS=\nEnvironment=JDK_JAVA_OPTIONS=\nEnvironment=KAFKA_OPTS=\nEnvironment=\"KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=%s/%s-log4j2.xml -Dkafka.logs.dir=%s\"\n%sExecStart=%s/bin/kafka-server-start.sh %s\nRestart=no\nLimitNOFILE=%d\n[Install]\nWantedBy=multi-user.target\n", p.OperationID, c.Role, c.NodeID, p.RuntimeUser, p.JavaHome, layout.HeapEnvironment(p.DeploymentSettings, c.Role, c.HeapXmx), c.LogPath, configDir, c.Role, c.LogPath, jmx, p.RuntimeHome(), config, c.Runtime.LimitNofile)
+	return fmt.Sprintf("# Tantor quorum expansion %s\n[Unit]\nDescription=Tantor Kafka %s %d\nAfter=network-online.target\n[Service]\nType=simple\nUser=%s\nEnvironment=JAVA_HOME=%s\n%s\nEnvironment=LOG_DIR=%s\nEnvironment=CLASSPATH=\nEnvironment=JAVA_TOOL_OPTIONS=\nEnvironment=JDK_JAVA_OPTIONS=\nEnvironment=KAFKA_OPTS=\nEnvironment=\"KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=%s -Dkafka.logs.dir=%s\"\n%sExecStart=%s/bin/kafka-server-start.sh %s\nRestart=no\nLimitNOFILE=%d\n[Install]\nWantedBy=multi-user.target\n", p.OperationID, c.Role, c.NodeID, p.RuntimeUser, p.JavaHome, layout.HeapEnvironment(p.DeploymentSettings, c.Role, c.HeapXmx), c.LogPath, support.LogConfig, c.LogPath, jmx, p.RuntimeHome(), config, c.Runtime.LimitNofile)
 }
 
 // Killing the full runuser/bash/Java process group prevents a timed-out CLI
 // from mutating storage or quorum membership after its task has completed.
-func runKafkaCLI(ctx context.Context, p Plan, c Process, script string, args ...string) error {
+func runKafkaCLI(ctx context.Context, p Plan, c Process, logging, script string, args ...string) error {
 	if p.DeploymentSettings != nil {
 		m, err := loadManifest(ctx, p)
 		if err != nil {
@@ -569,8 +652,7 @@ func runKafkaCLI(ctx context.Context, p Plan, c Process, script string, args ...
 			return err
 		}
 	}
-	configDir := filepath.Dir(p.ConfigPath(c.Role))
-	commandArgs := []string{"-u", p.RuntimeUser, "--", "env", "-i", "PATH=/usr/bin:/bin", "JAVA_HOME=" + p.JavaHome, "KAFKA_HEAP_OPTS=" + layout.HeapOptions(p.DeploymentSettings, c.Role, c.HeapXmx), "LOG_DIR=" + c.LogPath, "KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=" + filepath.Join(configDir, c.Role+"-log4j2.xml") + " -Dkafka.logs.dir=" + c.LogPath, "/bin/bash", filepath.Join(p.RuntimeHome(), "bin", script)}
+	commandArgs := []string{"-u", p.RuntimeUser, "--", "env", "-i", "PATH=/usr/bin:/bin", "JAVA_HOME=" + p.JavaHome, "KAFKA_HEAP_OPTS=" + layout.HeapOptions(p.DeploymentSettings, c.Role, c.HeapXmx), "LOG_DIR=" + c.LogPath, "KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=" + logging + " -Dkafka.logs.dir=" + c.LogPath, "/bin/bash", filepath.Join(p.RuntimeHome(), "bin", script)}
 	commandArgs = append(commandArgs, args...)
 	return runProcessGroup(ctx, "/usr/sbin/runuser", commandArgs...)
 }

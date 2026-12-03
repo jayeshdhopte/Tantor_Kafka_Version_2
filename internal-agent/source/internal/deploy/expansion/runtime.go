@@ -20,6 +20,7 @@ type ArtifactManifest struct {
 	ArchiveSHA256 string            `json:"archiveSha256"`
 	KafkaVersion  string            `json:"kafkaVersion"`
 	Files         map[string]string `json:"files"`
+	PackageFiles  map[string]string `json:"-"`
 }
 type RuntimeProof struct {
 	SchemaVersion   string `json:"schemaVersion"`
@@ -35,7 +36,7 @@ type RuntimeProof struct {
 // The compressed bytes are checksum-verified on this same read, including the
 // gzip trailer. A changed file between a preliminary hash and open cannot pass.
 func Manifest(ctx context.Context, archive io.Reader, checksum, version string) (ArtifactManifest, error) {
-	m := ArtifactManifest{ArchiveSHA256: checksum, KafkaVersion: version, Files: map[string]string{}}
+	m := ArtifactManifest{ArchiveSHA256: checksum, KafkaVersion: version, Files: map[string]string{}, PackageFiles: map[string]string{}}
 	if !hash.MatchString(checksum) || (version != "4.1.0" && version != "4.1.1" && version != "4.1.2" && version != "4.3.0") {
 		return m, fmt.Errorf("approved artifact identity required")
 	}
@@ -91,15 +92,16 @@ func Manifest(ctx context.Context, archive io.Reader, checksum, version string) 
 			return m, fmt.Errorf("unexpected archive root file")
 		}
 		relative := parts[1]
-		if !strings.HasPrefix(relative, "bin/") && !strings.HasPrefix(relative, "libs/") {
-			continue
-		}
 		sum := sha256.New()
 		n, err := io.Copy(sum, &contextReader{ctx: ctx, reader: tr})
 		if err != nil || n != header.Size {
 			return m, fmt.Errorf("incomplete approved runtime file")
 		}
-		m.Files[relative] = hex.EncodeToString(sum.Sum(nil))
+		digest := hex.EncodeToString(sum.Sum(nil))
+		m.PackageFiles[relative] = digest
+		if strings.HasPrefix(relative, "bin/") || strings.HasPrefix(relative, "libs/") {
+			m.Files[relative] = digest
+		}
 	}
 	remaining, err := io.Copy(io.Discard, io.LimitReader(gzipReader, 2*1024*1024*1024-total+1))
 	if err != nil || remaining > 2*1024*1024*1024-total {
