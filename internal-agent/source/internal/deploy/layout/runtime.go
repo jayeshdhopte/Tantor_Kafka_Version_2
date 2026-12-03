@@ -12,6 +12,15 @@ import (
 
 // VerifyRuntime observes installed bin/libs without repairing or creating files.
 func VerifyRuntime(ctx context.Context, source, destination string) error {
+	return verifyRuntime(ctx, source, destination, false)
+}
+
+// VerifyRemainingRuntime checks files left by an interrupted runtime removal.
+func VerifyRemainingRuntime(ctx context.Context, source, destination string) error {
+	return verifyRuntime(ctx, source, destination, true)
+}
+
+func verifyRuntime(ctx context.Context, source, destination string, allowMissing bool) error {
 	if err := CheckDirectory(source); err != nil {
 		return err
 	}
@@ -44,6 +53,12 @@ func VerifyRuntime(ctx context.Context, source, destination string) error {
 				return err
 			}
 			b, err := os.Lstat(target)
+			if allowMissing && os.IsNotExist(err) {
+				if a.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -89,7 +104,11 @@ func VerifyRuntime(ctx context.Context, source, destination string) error {
 		}
 	}
 	for _, dir := range []string{"bin", "libs"} {
-		if err := filepath.WalkDir(filepath.Join(destination, dir), func(p string, e os.DirEntry, err error) error {
+		root := filepath.Join(destination, dir)
+		if err := filepath.WalkDir(root, func(p string, e os.DirEntry, err error) error {
+			if allowMissing && p == root && os.IsNotExist(err) {
+				return nil
+			}
 			if err != nil {
 				return err
 			}

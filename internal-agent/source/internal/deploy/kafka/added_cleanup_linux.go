@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +19,7 @@ import (
 	"io.translab/tantor-agent/internal/deploy/layout"
 	"io.translab/tantor-agent/internal/taskvalidate"
 	"io.translab/tantor-agent/pkg/api"
+	"io.translab/tantor-agent/pkg/logrotation"
 )
 
 type addedCleanupProcess struct {
@@ -32,6 +35,8 @@ type addedCleanupProcess struct {
 	MetadataPath   string   `json:"metadataPath"`
 	LogPath        string   `json:"logPath"`
 	RuntimeHome    string   `json:"runtimeHome"`
+	InstallPath    string   `json:"installPath"`
+	JmxChecksum    string   `json:"jmxChecksum"`
 }
 type addedCleanupPlan struct {
 	SchemaVersion string                `json:"schemaVersion"`
@@ -55,9 +60,10 @@ func (d *Deployer) cleanAddedNodes(ctx context.Context, t *api.Task) (string, er
 func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoot, unitRoot string) (string, error) {
 	raw := t.Parameters["add_node_cleanup"]
 	var plan addedCleanupPlan
-	if os.Geteuid() != 0 || len(raw) > 65536 || json.Unmarshal([]byte(raw), &plan) != nil || plan.SchemaVersion != "add-node-cleanup/v1" || !addedOperation.MatchString(plan.ClusterID) || plan.ClusterID != t.ClusterID && plan.ClusterID != t.Parameters["db_cluster_id"] || plan.HostID != d.cfg.Agent.HostID || len(plan.Processes) < 1 || len(plan.Processes) > 2 {
+	if os.Geteuid() != 0 || len(raw) > 65536 || json.Unmarshal([]byte(raw), &plan) != nil || (plan.SchemaVersion != "add-node-cleanup/v1" && plan.SchemaVersion != "add-node-cleanup/v2") || !addedOperation.MatchString(plan.ClusterID) || plan.ClusterID != t.ClusterID && plan.ClusterID != t.Parameters["db_cluster_id"] || plan.HostID != d.cfg.Agent.HostID || len(plan.Processes) < 1 || len(plan.Processes) > 2 {
 		return "", fmt.Errorf("invalid receipt-backed cleanup scope")
 	}
+	fullCleanup := plan.SchemaVersion == "add-node-cleanup/v2"
 	sum := sha256.Sum256([]byte(raw))
 	digest := hex.EncodeToString(sum[:])
 	journalRoot := filepath.Join(d.cfg.Paths.DataDir, "add-node-cleanup")
@@ -129,7 +135,9 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 	}
 	paths := []string{}
 	units := map[string]bool{}
-	files := map[string]bool{}
+	files := map[string]int64{}
+	configDirs := map[string]bool{}
+	installed := map[string]string{}
 	for _, p := range plan.Processes {
 		if p.HostID != plan.HostID || !addedOperation.MatchString(p.OperationID) || (p.Unit != "tantor-kafka-"+p.Role+"-"+strconv.Itoa(p.NodeID)+".service" && p.Unit != p.Role+".service") || units[p.Unit] || p.Role != "broker" && p.Role != "controller" || len(p.DataPaths) < 1 || len(p.DataPaths) > 16 {
 			return "", fmt.Errorf("ambiguous cleanup process ownership")
@@ -169,8 +177,46 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 			paths = append(paths, path)
 		}
 		unitPath := filepath.Join(unitRoot, p.Unit)
-		files[p.ConfigPath] = true
-		files[unitPath] = true
+		files[p.ConfigPath] = 1048576
+		files[unitPath] = 131072
+		support := map[string]string{}
+		home := p.RuntimeHome
+		if fullCleanup {
+			if !layout.Approved(p.RuntimeHome) || (p.InstallPath != "") != (p.Unit == p.Role+".service") {
+				return "", fmt.Errorf("invalid frozen runtime scope")
+			}
+			if p.InstallPath != "" {
+				home = p.InstallPath
+				if !layout.Approved(home) || cleanupOverlap(home, p.RuntimeHome) || cleanupOverlap(home, d.cfg.Paths.DataDir) || cleanupOverlap(home, unitRoot) {
+					return "", fmt.Errorf("active install overlaps shared runtime or agent state")
+				}
+				if prior, ok := installed[home]; ok && prior != p.RuntimeHome {
+					return "", fmt.Errorf("active install has conflicting parcel references")
+				}
+				installed[home] = p.RuntimeHome
+			}
+			prefix := ""
+			logName := strings.TrimSuffix(p.Unit, ".service") + ".log"
+			if parts[0] == "add-expansion" {
+				prefix = p.Role + "-"
+				logName = p.Unit + ".log"
+			}
+			support[filepath.Join(configParent, prefix+"log4j2.xml")] = cleanupHash([]byte(logrotation.KafkaLog4j2(p.LogPath, logName)))
+			if p.JmxChecksum != "" {
+				jar := filepath.Join(configParent, prefix+"jmx.jar")
+				support[jar] = p.JmxChecksum
+				files[jar] = 128 * 1024 * 1024
+				support[filepath.Join(configParent, prefix+"jmx.yml")] = cleanupHash([]byte(JmxConfigTemplate))
+			}
+			for path := range support {
+				if files[path] == 0 {
+					files[path] = 1048576
+				}
+			}
+			if p.InstallPath == "" || strings.HasPrefix(configParent, p.InstallPath+"/") {
+				configDirs[configParent] = true
+			}
+		}
 		if !journal.Validated {
 			task := &api.Task{Parameters: map[string]string{"config_path": p.ConfigPath, "role": p.Role, "node_id": strconv.Itoa(p.NodeID), "service_name": p.Unit}}
 			if _, e := validateAddedConfigAt(task, d.cfg.Paths.DataDir, plan.HostID, configRoot, unitRoot); e != nil {
@@ -209,6 +255,15 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 			if !strings.Contains(string(unitBytes), "\nEnvironment=LOG_DIR="+p.LogPath+"\n") {
 				return "", fmt.Errorf("cleanup log path differs from the owned unit")
 			}
+			if fullCleanup && !strings.Contains(string(unitBytes), "\nExecStart="+home+"/bin/kafka-server-start.sh "+p.ConfigPath+"\n") {
+				return "", fmt.Errorf("active runtime differs from the owned unit")
+			}
+			for path, expected := range support {
+				if actual, e := addedOwnedFileHash(path, files[path]); e != nil || actual != expected {
+					return "", fmt.Errorf("cannot verify generated Kafka file %s", path)
+				}
+				journal.FileHashes[path] = expected
+			}
 			if _, e = os.Lstat(unitPath + ".d"); e == nil || !os.IsNotExist(e) {
 				return "", fmt.Errorf("custom unit overrides require explicit cleanup reconciliation")
 			}
@@ -235,22 +290,47 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 			journal.FileHashes[unitPath] = cleanupHash(unitBytes)
 		}
 	}
+	for home, parcel := range installed {
+		for _, path := range paths {
+			if cleanupOverlap(path, home) {
+				return "", fmt.Errorf("role storage overlaps active Kafka install")
+			}
+		}
+		for _, name := range []string{"bin", "libs"} {
+			root := filepath.Join(home, name)
+			for path := range files {
+				if cleanupOverlap(root, path) {
+					return "", fmt.Errorf("runtime tree overlaps an owned configuration or service file")
+				}
+			}
+		}
+		verify := layout.VerifyRuntime
+		if journal.Removing[filepath.Join(home, "bin")] || journal.Removing[filepath.Join(home, "libs")] {
+			verify = layout.VerifyRemainingRuntime
+		}
+		if err = verify(ctx, parcel, home); err != nil {
+			return "", fmt.Errorf("cannot verify active Kafka install %s: %w", home, err)
+		}
+	}
+	for home := range installed {
+		paths = append(paths, filepath.Join(home, "bin"), filepath.Join(home, "libs"))
+	}
 	if !journal.Validated {
 		journal.Validated = true
 		if err = save(); err != nil {
 			return "", err
 		}
 	}
-	for path := range files {
+	for path, limit := range files {
 		if journal.Done[path] {
 			continue
 		}
 		if _, e := os.Lstat(path); os.IsNotExist(e) && journal.Removing[path] && journal.Stopped {
 			continue
 		}
-		body, e := readAddedOwned(path, 1048576)
-		if e != nil || cleanupHash(body) != journal.FileHashes[path] {
-			return "", fmt.Errorf("validated cleanup file changed; reservations must remain held")
+		hash, e := addedOwnedFileHash(path, limit)
+		if e != nil || hash != journal.FileHashes[path] {
+			return "", fmt.Errorf("validated cleanup file changed: %s", path)
 		}
 	}
 	for unit := range units {
@@ -310,6 +390,24 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 			return "", err
 		}
 	}
+	for dir := range configDirs {
+		if err := removeEmptyCleanupDirectory(dir); err != nil {
+			return "", err
+		}
+	}
+	for dir := range installed {
+		if err := removeEmptyCleanupDirectory(dir); err != nil {
+			return "", err
+		}
+	}
+	for path := range files {
+		paths = append(paths, path)
+	}
+	for _, path := range paths {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			return "", fmt.Errorf("cannot confirm removal of %s", path)
+		}
+	}
 	if _, _, err = d.exec.RunSudo(ctx, "systemctl", "daemon-reload"); err != nil {
 		return "", err
 	}
@@ -317,8 +415,35 @@ func (d *Deployer) cleanAddedNodesAt(ctx context.Context, t *api.Task, configRoo
 	if err = save(); err != nil {
 		return "", err
 	}
+	if fullCleanup {
+		return "[PASS] Verified removal of added-node services, role storage, logs, generated configuration and any installed Kafka runtime copy. Shared Kafka parcels and operation receipts were preserved.\n", nil
+	}
 	return "[PASS] Exact added-node units stopped and removed; verified role storage/logs purged. Shared Kafka parcels, operation receipts and retained config backups were preserved.\n", nil
 }
+func removeEmptyCleanupDirectory(path string) error {
+	if err := layout.CheckDirectory(path); err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) && !errors.Is(err, syscall.ENOTEMPTY) {
+		return fmt.Errorf("remove empty Kafka directory: %w", err)
+	}
+	return nil
+}
+
+func addedOwnedFileHash(path string, limit int64) (string, error) {
+	file, err := openAddedOwned(path, limit)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	n, err := io.Copy(hash, io.LimitReader(file, limit+1))
+	if err != nil || n > limit {
+		return "", fmt.Errorf("cannot hash bounded added-node file")
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
 func cleanupHash(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
 func cleanupOverlap(a, b string) bool {
 	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")

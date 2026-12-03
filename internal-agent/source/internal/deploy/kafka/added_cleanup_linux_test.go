@@ -6,13 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io.translab/tantor-agent/internal/config"
-	"io.translab/tantor-agent/pkg/api"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"io.translab/tantor-agent/internal/config"
+	"io.translab/tantor-agent/pkg/api"
+	"io.translab/tantor-agent/pkg/logrotation"
 )
 
 type addedCleanupExecutor struct {
@@ -61,11 +63,22 @@ func TestAddedCleanupOwnsBothRolesAndRecoversAfterPartialCompletion(t *testing.T
 				}
 			}
 			write(filepath.Join(parcel, "shared.jar"), "must remain")
+			write(filepath.Join(parcel, "bin", "kafka-server-start.sh"), "approved script")
+			write(filepath.Join(parcel, "libs", "kafka.jar"), "approved Kafka jar")
+			install := ""
+			home := parcel
+			if standard {
+				install = filepath.Join(root, "active")
+				home = install
+				write(filepath.Join(install, "bin", "kafka-server-start.sh"), "approved script")
+				write(filepath.Join(install, "libs", "kafka.jar"), "approved Kafka jar")
+			}
 			roles := []string{"broker"}
 			if family == "add-expansion" {
 				roles = append(roles, "controller")
 			}
-			plan := addedCleanupPlan{SchemaVersion: "add-node-cleanup/v1", ClusterID: cluster, HostID: "host-a"}
+			plan := addedCleanupPlan{SchemaVersion: "add-node-cleanup/v2", ClusterID: cluster, HostID: "host-a"}
+			var generated []string
 			for index, role := range roles {
 				nodeID := 3 + index
 				unit := "tantor-kafka-" + role + "-" + strconv.Itoa(nodeID) + ".service"
@@ -76,7 +89,7 @@ func TestAddedCleanupOwnsBothRolesAndRecoversAfterPartialCompletion(t *testing.T
 				logs := filepath.Join(root, role, "logs")
 				cfg := filepath.Join(configs, family, op, role+".properties")
 				if standard {
-					cfg = filepath.Join(configs, "custom", role+".properties")
+					cfg = filepath.Join(install, "config", role+".properties")
 				}
 				directory := strings.Repeat("a", 21) + strconv.Itoa(index+1)
 				write(filepath.Join(data, "meta.properties"), "cluster.id="+kafkaID+"\nnode.id="+strconv.Itoa(nodeID)+"\ndirectory.id="+directory+"\n")
@@ -86,19 +99,32 @@ func TestAddedCleanupOwnsBothRolesAndRecoversAfterPartialCompletion(t *testing.T
 				header := "# Tantor Add Broker operation " + op
 				receiptPath := filepath.Join(state, "broker-addition", op, "receipt.json")
 				schema := "add-broker/v1"
+				prefix := ""
+				logName := strings.TrimSuffix(unit, ".service") + ".log"
 				if family == "add-expansion" {
 					header = "# Tantor quorum expansion " + op
 					receiptPath = filepath.Join(state, "quorum-expansion", op, role+".json")
 					schema = "add-quorum-candidate/v1"
+					prefix = role + "-"
+					logName = unit + ".log"
 				}
-				write(filepath.Join(units, unit), header+"\n[Service]\nEnvironment=LOG_DIR="+logs+"\nExecStart=/opt/kafka/bin/kafka-server-start.sh "+cfg+"\n")
+				write(filepath.Join(units, unit), header+"\n[Service]\nEnvironment=LOG_DIR="+logs+"\nExecStart="+home+"/bin/kafka-server-start.sh "+cfg+"\n")
+				for filename, body := range map[string]string{
+					"log4j2.xml": logrotation.KafkaLog4j2(logs, logName),
+					"jmx.jar":    "approved exporter",
+					"jmx.yml":    JmxConfigTemplate,
+				} {
+					path := filepath.Join(filepath.Dir(cfg), prefix+filename)
+					write(path, body)
+					generated = append(generated, path)
+				}
 				receipt := map[string]interface{}{"schemaVersion": schema, "operationId": op, "hostId": "host-a", "planDigest": strings.Repeat("a", 64), "phase": "STARTED", "kafkaClusterId": kafkaID, "nodeId": nodeID, "role": role, "serviceName": strings.TrimSuffix(unit, ".service"), "unit": unit, "configPath": cfg}
 				if family == "add-expansion" {
 					receipt["directoryIds"] = map[string]string{data: directory}
 				}
 				body, _ := json.Marshal(receipt)
 				write(receiptPath, string(body))
-				plan.Processes = append(plan.Processes, addedCleanupProcess{OperationID: op, PlanDigest: strings.Repeat("a", 64), HostID: "host-a", Role: role, NodeID: nodeID, Unit: unit, ConfigPath: cfg, KafkaClusterID: kafkaID, DataPaths: []string{data}, LogPath: logs, RuntimeHome: parcel})
+				plan.Processes = append(plan.Processes, addedCleanupProcess{OperationID: op, PlanDigest: strings.Repeat("a", 64), HostID: "host-a", Role: role, NodeID: nodeID, Unit: unit, ConfigPath: cfg, KafkaClusterID: kafkaID, DataPaths: []string{data}, LogPath: logs, RuntimeHome: parcel, InstallPath: install, JmxChecksum: cleanupHash([]byte("approved exporter"))})
 			}
 			cfg := &config.Config{}
 			cfg.Agent.HostID = "host-a"
@@ -118,6 +144,16 @@ func TestAddedCleanupOwnsBothRolesAndRecoversAfterPartialCompletion(t *testing.T
 				t.Fatal("preflight failure stopped a unit")
 			}
 			write(meta, string(original))
+			if standard {
+				foreign := filepath.Join(install, "libs", "foreign.jar")
+				write(foreign, "unowned")
+				if _, err := deployer.cleanAddedNodesAt(context.Background(), task, configs, units); err == nil || !strings.Contains(err.Error(), "unexpected installed runtime entry") || len(executor.commands) != 0 {
+					t.Fatalf("runtime ownership failure did not block cleanup: %v", err)
+				}
+				if err := os.Remove(foreign); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, err := deployer.cleanAddedNodesAt(context.Background(), task, configs, units); err == nil {
 				t.Fatal("injected late failure was not propagated")
 			}
@@ -127,6 +163,16 @@ func TestAddedCleanupOwnsBothRolesAndRecoversAfterPartialCompletion(t *testing.T
 				}
 				if _, err := os.Stat(filepath.Join(units, process.Unit)); !os.IsNotExist(err) {
 					t.Fatal("owned unit was not removed")
+				}
+			}
+			for _, path := range generated {
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("generated file remains: %s", path)
+				}
+			}
+			if standard {
+				if _, err := os.Lstat(install); !os.IsNotExist(err) {
+					t.Fatalf("owned installation remains: %s", install)
 				}
 			}
 			executor.failReload = false
@@ -140,7 +186,7 @@ func TestAddedCleanupOwnsBothRolesAndRecoversAfterPartialCompletion(t *testing.T
 			if len(executor.commands) != before {
 				t.Fatal("completed cleanup repeated service actions")
 			}
-			if _, err := os.Stat(filepath.Join(parcel, "shared.jar")); err != nil {
+			if _, err := os.Stat(filepath.Join(parcel, "bin", "kafka-server-start.sh")); err != nil {
 				t.Fatal("shared runtime was deleted")
 			}
 			plan.HostID = "another-host"
