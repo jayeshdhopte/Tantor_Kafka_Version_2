@@ -244,22 +244,14 @@ echo 'No matching Kafka units or processes'`)
 		put("C15", "Package SHA-256", status, r.ArtifactChecksum, hash, "Redistribute the approved package if the checksum differs; no package was executed by this check.")
 	}
 
-	java := "java"
-	if r.JavaHome != "" {
-		java = filepath.Join(r.JavaHome, "bin", "java")
-	}
-	javaOut, javaOK := measure("C16", "Runtime user's Java", "Explicit supported Java major from policy", `runuser -u "$1" -- "$2" -version 2>&1`, r.RuntimeUser, java)
-	if javaOK {
-		major := javaMajor(javaOut)
-		allowed := false
-		for _, value := range r.AllowedJavaMajors {
-			if major == value {
-				allowed = true
-			}
-		}
-		if !allowed {
-			put("C16", "Runtime user's Java", "FAIL", r.AllowedJavaMajors, major, "Configure the service user's Java to match the approved package policy.")
-		}
+	javaOK := false
+	if !userPattern.MatchString(r.RuntimeUser) {
+		put("C16", "Runtime user's Java", "UNKNOWN", r.AllowedJavaMajors, "runtime_user not configured", "Configure the Kafka runtime user.")
+	} else if runtime, err := layout.ResolveJava(ctx, exec, r.JavaHome, r.RuntimeUser, r.AllowedJavaMajors); err != nil {
+		put("C16", "Runtime user's Java", "FAIL", r.AllowedJavaMajors, err.Error(), "Install an approved JDK or configure an executable JAVA_HOME for this node.")
+	} else {
+		javaOK = true
+		put("C16", "Runtime user's Java", "PASS", r.AllowedJavaMajors, runtime, "")
 	}
 	measure("C17", "OS and service runtime", "Linux amd64/arm64, systemd, synchronized clock and kernel nofile ceiling", `uname -sm
 arch=$(uname -m); [ "$arch" = x86_64 ] || [ "$arch" = aarch64 ] || exit 1
@@ -496,14 +488,6 @@ func probeEndpoints(ctx context.Context, endpoints []string) bool {
 		_ = conn.Close()
 	}
 	return true
-}
-func javaMajor(out string) int {
-	match := regexp.MustCompile(`(?:version\s+"?|openjdk\s+)([0-9]+)`).FindStringSubmatch(out)
-	if len(match) < 2 {
-		return 0
-	}
-	major, _ := strconv.Atoi(match[1])
-	return major
 }
 func heapBytes(raw string) int64 {
 	match := regexp.MustCompile(`(?i)^([1-9][0-9]*)([mg])$`).FindStringSubmatch(raw)

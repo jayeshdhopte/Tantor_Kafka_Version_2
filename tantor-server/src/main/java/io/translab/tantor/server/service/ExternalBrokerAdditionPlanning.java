@@ -132,7 +132,8 @@ public class ExternalBrokerAdditionPlanning {
                 (clusterId + ":" + previewId + ":" + preview.contextHash())
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8))
             : operationId;
-    var settings = r.deploymentSettings();
+    var settings = r.deploymentSettings().withJavaHome(
+        AddNodeDeploymentSettings.verifiedJavaHome(r.deploymentSettings().javaHome(), preview.checks()));
     var plan =
         new BrokerAdditionPlan(
             "add-broker/v3",

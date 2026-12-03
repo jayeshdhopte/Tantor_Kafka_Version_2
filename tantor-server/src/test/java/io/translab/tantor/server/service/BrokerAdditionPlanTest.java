@@ -17,11 +17,21 @@ class BrokerAdditionPlanTest {
         p.put("heapXmx","1g");p.put("quorumMode","STATIC");p.put("controllerEndpoints",List.of("192.168.3.194:9093"));p.put("securityMode","PLAINTEXT");return p;
     }
     private Preview preview(Map<String,Object> p,String state,Instant expiry,boolean complete) {
+        return preview(p,state,expiry,complete,"observed");
+    }
+    private Preview preview(Map<String,Object> p,String state,Instant expiry,boolean complete,Object javaObservation) {
         var checks=new ArrayList<Check>();
         for(String prefix:List.of("C","B")) for(int i=1;i<=(prefix.equals("C")?21:11);i++)
-            checks.add(new Check("%s%02d".formatted(prefix,i),"check",prefix.equals("C")?"COMMON":"BROKER","PASS","expected","observed","",Instant.now(),"AGENT"));
+            checks.add(new Check("%s%02d".formatted(prefix,i),"check",prefix.equals("C")?"COMMON":"BROKER","PASS","expected",
+                    prefix.equals("C")&&i==16?javaObservation:"observed","",Instant.now(),"AGENT"));
         if(!complete) checks.remove(0);
         return new Preview(UUID.randomUUID(),UUID.randomUUID(),"candidate","b".repeat(64),Instant.now(),expiry,state,checks,p,false);
+    }
+    @Test void freezesTheJavaHomeVerifiedByTheCandidate() {
+        var preview = preview(inputs(),"PASS",Instant.now().plusSeconds(60),true,
+                Map.of("javaHome","/usr/lib/jvm/java-21-openjdk","major",21));
+        var plan = BrokerAdditionPlan.freeze(preview,operation,4,"1@192.168.3.194:9093");
+        assertEquals("/usr/lib/jvm/java-21-openjdk",plan.javaHome());
     }
     private BrokerAdditionPlan freeze(Map<String,Object> p) {return BrokerAdditionPlan.freeze(preview(p,"PASS",Instant.now().plusSeconds(60),true),operation,4,"1@192.168.3.194:9093");}
     @Test void staticBrokerKeepsExistingIdentityAndVoters() {

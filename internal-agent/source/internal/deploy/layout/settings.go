@@ -63,6 +63,10 @@ func heapMiB(heap string) (uint64, bool) {
 func Approved(p string) bool {
 	return regexp.MustCompile(`^/(opt|var|data|srv|app)/[A-Za-z0-9_./-]+$`).MatchString(p) && filepath.ToSlash(filepath.Clean(p)) == p && !strings.HasSuffix(p, "/")
 }
+func ApprovedJavaHome(p string) bool {
+	return Approved(p) || filepath.ToSlash(filepath.Clean(p)) == p &&
+		regexp.MustCompile(`^/usr/(?:lib/jvm|java)/[A-Za-z0-9_.-]+$`).MatchString(p)
+}
 func Overlap(a, b string) bool {
 	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
@@ -72,7 +76,7 @@ func (s Settings) Validate() error {
 			return fmt.Errorf("candidate path outside approved roots: %s", p)
 		}
 	}
-	if !Approved(s.JavaHome) && !regexp.MustCompile(`^/usr/lib/jvm/[A-Za-z0-9_.-]+$`).MatchString(s.JavaHome) {
+	if !ApprovedJavaHome(s.JavaHome) {
 		return fmt.Errorf("unapproved candidate Java home")
 	}
 	if !regexp.MustCompile(`^[a-z_][a-z0-9_-]*[$]?$`).MatchString(s.RuntimeUser) {

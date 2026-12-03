@@ -111,7 +111,7 @@ public record KafkaExpansionPlan(
     private static boolean binding(Participant p,String logical,String target){if(logical.equals(p.configPath()))return config(target)&&Path.of(logical).getFileName().equals(Path.of(target).getFileName());if(unitFile(logical,p.unit()))return unitFile(target,p.unit());return p.storage().stream().anyMatch(s->logical.equals(s.path()+"/meta.properties"))&&canonicalPath(target)&&target.endsWith("/meta.properties")&&path(target.substring(0,target.lastIndexOf('/')));}
     private static boolean canonicalPath(String value){return value!=null&&value.matches("/[A-Za-z0-9_./-]+")&&!value.endsWith("/")&&Path.of(value).normalize().toString().replace('\\','/').equals(value);}
     private static boolean path(String value){return canonicalPath(value)&&List.of("/opt/","/var/","/data/","/srv/","/app/").stream().anyMatch(value::startsWith);}
-    public static boolean javaHomePath(String value){return path(value)||canonicalPath(value)&&value.matches("/usr/lib/jvm/[A-Za-z0-9_.-]+");}
+    public static boolean javaHomePath(String value){return path(value)||canonicalPath(value)&&value.matches("/usr/(?:lib/jvm|java)/[A-Za-z0-9_.-]+");}
     private static boolean config(String value){return canonicalPath(value)&&(path(value)||List.of("/etc/kafka/","/etc/tantor-kafka/","/etc/confluent/").stream().anyMatch(value::startsWith))&&Set.of("broker.properties","controller.properties","server.properties").contains(Path.of(value).getFileName().toString());}
     private static boolean overlap(String a,String b){return a.equals(b)||a.startsWith(b+"/")||b.startsWith(a+"/");}
     private static boolean port(int value){return value>0&&value<=65535;}

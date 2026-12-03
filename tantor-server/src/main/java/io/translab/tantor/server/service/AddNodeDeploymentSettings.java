@@ -35,6 +35,25 @@ public record AddNodeDeploymentSettings(String installPath, String configDirecto
                 controllerHeapXmx, artifactsDirectory, brokerHeapXms, controllerHeapXms, brokerPort, controllerPort,
                 brokerJmxPort, controllerJmxPort, brokerProperties, controllerProperties);
     }
+    AddNodeDeploymentSettings withJavaHome(String selected) {
+        return new AddNodeDeploymentSettings(installPath, configDirectory, selected, runtimeUser, brokerDataPaths,
+                brokerMetadataPath, brokerLogPath, brokerHeapXmx, controllerDataPaths, controllerMetadataPath,
+                controllerLogPath, controllerHeapXmx, artifactsDirectory, brokerHeapXms, controllerHeapXms,
+                brokerPort, controllerPort, brokerJmxPort, controllerJmxPort, brokerProperties, controllerProperties);
+    }
+
+    static String verifiedJavaHome(String configured, List<io.translab.tantor.server.dto.AddNodeReadiness.Check> checks) {
+        for (var check : checks) {
+            if ("C16".equals(check.code()) && "PASS".equals(check.status()) && "AGENT".equals(check.source())
+                    && check.observed() instanceof Map<?, ?> observation) {
+                if (!(observation.get("javaHome") instanceof String home) || !KafkaExpansionPlan.javaHomePath(home)) {
+                    throw new IllegalArgumentException("Agent reported an invalid Java home.");
+                }
+                return home;
+            }
+        }
+        return configured;
+    }
     public boolean customMinimumHeap() { return brokerHeapXms != null || controllerHeapXms != null; }
     public void validate() {
         for(String p:List.of(installPath,configDirectory,brokerLogPath,controllerMetadataPath,controllerLogPath)) approvedPath(p);

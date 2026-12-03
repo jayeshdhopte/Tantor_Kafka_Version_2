@@ -118,8 +118,6 @@ var kafkaID = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
 var unit = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_@.-]{0,180}\.service$`)
 var user = regexp.MustCompile(`^[a-z_][a-z0-9_-]*[$]?$`)
 var heap = regexp.MustCompile(`^[1-9][0-9]*[mMgG]$`)
-var javaMajor = regexp.MustCompile(`(?:version\s+"?|openjdk\s+)([0-9]+)`)
-var systemJavaHome = regexp.MustCompile(`^/usr/lib/jvm/[A-Za-z0-9_.-]+$`)
 var propertyKey = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]{0,127}$`)
 var protectedProperties = map[string]bool{"process.roles": true, "node.id": true, "broker.id": true, "listeners": true, "advertised.listeners": true, "log.dir": true, "log.dirs": true, "metadata.log.dir": true, "controller.quorum.voters": true, "controller.quorum.bootstrap.servers": true, "controller.quorum.auto.join.enable": true, "controller.listener.names": true, "listener.security.protocol.map": true, "inter.broker.listener.name": true, "broker.rack": true, "zookeeper.connect": true}
 
@@ -190,7 +188,7 @@ func (p Plan) Validate() error {
 	if !safePath(p.ParcelDir) || p.excluded(p.CandidateHostID, p.CandidateIP) {
 		return fmt.Errorf("invalid or excluded candidate runtime")
 	}
-	if !safeJavaHome(p.JavaHome) {
+	if !layout.ApprovedJavaHome(p.JavaHome) {
 		return fmt.Errorf("candidate JAVA_HOME must be an approved runtime path or a JDK directory under /usr/lib/jvm")
 	}
 	if len(p.Participants) == 0 || len(p.Participants) > 128 || len(p.Voters) == 0 || len(p.Voters) > 128 {
@@ -426,9 +424,6 @@ func safePath(p string) bool {
 }
 
 // A system JDK is read-only runtime input, never an approved mutation/storage root.
-func safeJavaHome(p string) bool {
-	return safePath(p) || path.Clean(p) == p && systemJavaHome.MatchString(p)
-}
 func safeConfig(p string) bool {
 	if path.Clean(p) != p || !strings.HasPrefix(p, "/") || strings.ContainsAny(p, " \t\r\n\x00\\") {
 		return false

@@ -118,7 +118,11 @@ public class ExternalControllerPlanning {
         request.separateProcesses()
             ? readiness.executionEvidence(clusterId, request.commonPreviewId(), null)
             : readiness.controllerEvidence(clusterId, request.commonPreviewId());
-    var r = common.request();
+    var observed = common.request();
+    var settings = observed.deploymentSettings().withJavaHome(AddNodeDeploymentSettings.verifiedJavaHome(
+        observed.deploymentSettings().javaHome(), common.preview().checks()));
+    var r = new ExternalAddNodeReadinessService.Request(observed.agentId(), observed.hostIp(), observed.parcelDir(),
+        observed.artifactId(), observed.brokerPort(), observed.brokerRack(), settings);
     if (request.separateProcesses()) readiness.requireSeparateAgent(r.agentId(), false);
     readiness.assertControllerScope(clusterId, r.agentId(), false);
     var members = nodes.findByClusterId(clusterId);

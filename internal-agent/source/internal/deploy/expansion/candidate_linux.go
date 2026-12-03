@@ -192,25 +192,8 @@ func (e *nativeCandidateEnvironment) ValidateFresh(ctx context.Context, p Plan, 
 	if _, err := osuser.Lookup(p.RuntimeUser); err != nil {
 		return fmt.Errorf("reviewed runtime user does not exist")
 	}
-	if err := noLinks(filepath.Join(p.JavaHome, "bin", "java")); err != nil {
-		return err
-	}
-	out, stderr, err := e.exec.Run(ctx, filepath.Join(p.JavaHome, "bin", "java"), "-version")
-	if err != nil {
-		return fmt.Errorf("reviewed Java runtime is unavailable")
-	}
-	versionText := out + "\n" + stderr
-	major := javaMajor.FindStringSubmatch(versionText)
-	if len(major) != 2 {
-		return fmt.Errorf("reviewed Java runtime version is unavailable")
-	}
-	majorNumber, _ := strconv.Atoi(major[1])
-	allowedJava := false
-	for _, allowed := range p.ResourcePolicy.AllowedJavaMajors {
-		allowedJava = allowedJava || allowed == majorNumber
-	}
-	if !allowedJava {
-		return fmt.Errorf("candidate Java major differs from the reviewed admission policy")
+	if _, err := layout.ValidateJava(ctx, e.exec, p.JavaHome, p.RuntimeUser, p.ResourcePolicy.AllowedJavaMajors); err != nil {
+		return fmt.Errorf("reviewed Java runtime is unavailable: %w", err)
 	}
 	if err := verifyResources(ctx, p); err != nil {
 		return err

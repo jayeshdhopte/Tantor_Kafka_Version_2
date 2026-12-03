@@ -29,11 +29,14 @@ public record BrokerAdditionPlan(String schemaVersion, UUID operationId, String 
             throw new IllegalArgumentException("Complete, unique passing check evidence is required.");
         var p = preview.brokerPlan();
         if(!"PLAINTEXT".equals(value(p,"securityMode"))) throw new IllegalArgumentException("This broker contract currently supports inherited PLAINTEXT only.");
+        String javaHome = AddNodeDeploymentSettings.verifiedJavaHome(value(p,"javaHome"), preview.checks());
+        var settings = p.get("deploymentSettings") == null ? null : new com.fasterxml.jackson.databind.ObjectMapper()
+                .convertValue(p.get("deploymentSettings"), AddNodeDeploymentSettings.class).withJavaHome(javaHome);
         var plan = new BrokerAdditionPlan(p.get("deploymentSettings")==null?"add-broker/v2":"add-broker/v3", operationId, preview.hostId(), preview.contextHash(),
                 value(p,"kafkaClusterId"), nodeId, value(p,"hostIp"), Integer.parseInt(value(p,"brokerPort")),
-                value(p,"kafkaVersion"), value(p,"runtimeUser"), value(p,"javaHome"), value(p,"parcelDir"),
+                value(p,"kafkaVersion"), value(p,"runtimeUser"), javaHome, value(p,"parcelDir"),
                 value(p,"artifactChecksum"), strings(p,"dataPaths"), value(p,"metadataPath"), value(p,"logPath"),
-                value(p,"installPath"), value(p,"heapXmx"), value(p,"quorumMode"), strings(p,"controllerEndpoints"), voters,value(p,"brokerRack"),p.get("deploymentSettings")==null?null:new com.fasterxml.jackson.databind.ObjectMapper().convertValue(p.get("deploymentSettings"),AddNodeDeploymentSettings.class));
+                value(p,"installPath"), value(p,"heapXmx"), value(p,"quorumMode"), strings(p,"controllerEndpoints"), voters,value(p,"brokerRack"),settings);
         plan.validate(); return plan;
     }
     public void validate() {
