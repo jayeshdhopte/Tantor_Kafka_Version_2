@@ -44,6 +44,31 @@ func TestRuntimeParcelAccessRequiresTraversableAncestors(t *testing.T) {
 	if runtimeParcelAccess(context.Background(), root, jar, "nobody", e) == nil {
 		t.Fatal("private ancestor incorrectly accessible")
 	}
+	active := filepath.Join(filepath.Dir(root), filepath.Base(root)+"-active")
+	if err := privateParcelInstallAccess(context.Background(), root, active, "nobody", e); err != nil {
+		t.Fatalf("private cache should pass when the active installation parent is traversable: %v", err)
+	}
+	if _, err := os.Lstat(active); !os.IsNotExist(err) {
+		t.Fatalf("precheck modified the active installation path: %v", err)
+	}
+	blocked := filepath.Join(filepath.Dir(root), filepath.Base(root)+"-blocked")
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(blocked)
+	if err := privateParcelInstallAccess(context.Background(), root, filepath.Join(blocked, "active"), "nobody", e); err == nil {
+		t.Fatal("inaccessible active installation parent passed")
+	}
+	launcher := filepath.Join(root, "bin", "kafka-server-start.sh")
+	if err := os.Chmod(launcher, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := privateParcelInstallAccess(context.Background(), root, active, "nobody", e); err == nil {
+		t.Fatal("package with a non-executable launch script passed")
+	}
+	if err := os.Chmod(launcher, 0755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(root, 0755); err != nil {
 		t.Fatal(err)
 	}

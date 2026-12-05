@@ -405,12 +405,26 @@ done`, append([]string{r.RuntimeUser, strconv.Itoa(r.MinDiskGb * 1024 * 1024), s
 		} else {
 			jars, _ := filepath.Glob(filepath.Join(installed, "libs", "kafka_*-"+r.KafkaVersion+".jar"))
 			state := "FAIL"
+			accessMode := "runtime user reads the cached parcel"
+			remedy := "Verify runtime-user access to the approved parcel or redistribute the matching bundle."
 			if len(jars) == 1 {
-				if runtimeParcelAccess(ctx, installed, jars[0], r.RuntimeUser, exec) == nil {
-					state = "PASS"
+				var accessErr error
+				if r.DeploymentSettings != nil && os.Geteuid() == 0 {
+					accessMode = "root copies the verified parcel to the candidate install"
+					accessErr = privateParcelInstallAccess(ctx, installed, r.InstallPath, r.RuntimeUser, exec)
+				} else {
+					accessErr = runtimeParcelAccess(ctx, installed, jars[0], r.RuntimeUser, exec)
 				}
+				if accessErr == nil {
+					state = "PASS"
+					remedy = ""
+				} else if r.DeploymentSettings != nil && os.Geteuid() == 0 {
+					remedy = accessErr.Error()
+				}
+			} else {
+				remedy = "The approved Kafka package must contain exactly one core Kafka JAR for this version."
 			}
-			put("B10", "Installed approved package identity", state, "Exact approved payload and runtime-user read/execute access", map[string]any{"version": r.KafkaVersion, "matchingCoreJars": len(jars), "payloadVerified": true, "runtimeAccessible": state == "PASS"}, "Verify runtime-user traversal/read/execute access to the approved parcel, or redistribute the matching bundle; final generated-config validation remains required before deployment.")
+			put("B10", "Installed approved package identity", state, "Exact approved payload and supported runtime install access", map[string]any{"version": r.KafkaVersion, "matchingCoreJars": len(jars), "payloadVerified": true, "runtimeAccessible": state == "PASS", "accessMode": accessMode}, remedy)
 		}
 	}
 	if storageOK && mountsOK && r.KafkaClusterID != "" && configOK {
@@ -440,6 +454,41 @@ func (r Request) selectedStorage(brokerData []string) (data, logs []string) {
 func runtimeParcelAccess(ctx context.Context, root, jar, user string, exec executor.Executor) error {
 	_, _, err := exec.Run(ctx, "runuser", "-u", user, "--", "bash", "-c", `test -x "$1/bin/kafka-storage.sh" && test -x "$1/bin/kafka-run-class.sh" && test -x "$1/bin/kafka-server-start.sh" && test -r "$2"`, "--", root, jar)
 	return err
+}
+
+// The privileged Add Node adapters copy the parcel into an installation owned
+// by the runtime user. Only the active installation's parents need traversal.
+func privateParcelInstallAccess(ctx context.Context, parcel, install, user string, exec executor.Executor) error {
+	if err := layout.CheckDirectory(parcel); err != nil {
+		return err
+	}
+	for _, name := range []string{"kafka-storage.sh", "kafka-run-class.sh", "kafka-server-start.sh"} {
+		info, err := os.Lstat(filepath.Join(parcel, "bin", name))
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+			return fmt.Errorf("the verified Kafka package must provide an executable %s", name)
+		}
+	}
+	if !layout.Approved(install) || layout.Overlap(parcel, install) {
+		return fmt.Errorf("choose a Kafka install directory outside the package cache")
+	}
+	if err := layout.CheckDirectory(install); err != nil {
+		return err
+	}
+	parent := filepath.Dir(install)
+	for {
+		if _, err := os.Stat(parent); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		parent = filepath.Dir(parent)
+	}
+	check, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, _, err := exec.Run(check, "runuser", "-u", user, "--", "test", "-x", parent); err != nil {
+		return fmt.Errorf("grant %s traversal access to the Kafka install parent %s", user, parent)
+	}
+	return nil
 }
 func emptyStorage(path string) error {
 	if path == "" || filepath.Clean(path) == string(filepath.Separator) {
