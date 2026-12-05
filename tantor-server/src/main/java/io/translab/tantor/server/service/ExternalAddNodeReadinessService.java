@@ -76,11 +76,16 @@ public class ExternalAddNodeReadinessService {
           "C09",
           "C10",
           "C12",
+          "C13",
           "C14",
           "C15",
           "C16",
           "C17",
-          "C20");
+          "C18",
+          "C19",
+          "C20",
+          "B05",
+          "B10");
 
   public record Request(
       String agentId,
@@ -89,7 +94,14 @@ public class ExternalAddNodeReadinessService {
       String artifactId,
       int brokerPort,
       String brokerRack,
-      AddNodeDeploymentSettings deploymentSettings) {}
+      AddNodeDeploymentSettings deploymentSettings,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      String storageRole) {
+    public Request(String agentId, String hostIp, String parcelDir, String artifactId, int brokerPort,
+        String brokerRack, AddNodeDeploymentSettings deploymentSettings) {
+      this(agentId, hostIp, parcelDir, artifactId, brokerPort, brokerRack, deploymentSettings, null);
+    }
+  }
 
   public record Preview(
       UUID id,
@@ -137,7 +149,7 @@ public class ExternalAddNodeReadinessService {
     if(profile.artifactsDirectory()!=null&&!profile.artifactsDirectory().equals(incoming.parcelDir()))
       throw new IllegalArgumentException("The artifacts directory differs from the candidate profile.");
     var requested=new Request(incoming.agentId(),incoming.hostIp(),incoming.parcelDir(),incoming.artifactId(),
-        incoming.brokerPort(),incoming.brokerRack(),profile);
+        incoming.brokerPort(),incoming.brokerRack(),profile,incoming.storageRole());
     validate(requested);
     if (json(requested).getBytes(StandardCharsets.UTF_8).length > 65536)
       throw new IllegalArgumentException("Readiness request exceeds the bounded profile contract.");
@@ -296,7 +308,7 @@ public class ExternalAddNodeReadinessService {
     Request request = new Request(
         requested.agentId(), requested.hostIp(), requested.parcelDir(), requested.artifactId(),
         requested.brokerPort(), Objects.toString(resolvedRack, Objects.toString(requested.brokerRack(), "")),
-        requested.deploymentSettings());
+        requested.deploymentSettings(),requested.storageRole());
     String context = context(clusterId, request);
     jdbc.update(
         "insert into"
@@ -324,6 +336,9 @@ public class ExternalAddNodeReadinessService {
       payload.put("contextStartedAt", started.toString());
       payload.put("expiresAt", expires.toString());
       payload.put("deploymentSettings", p);
+      String storageRole = Objects.toString(request.storageRole(), "");
+      boolean hasBroker = !"controller".equals(storageRole);
+      if (!storageRole.isEmpty()) payload.put("storageRole", storageRole);
       payload.put("configDirectory", p.configDirectory());
       payload.put("installPath", p.installPath());
       payload.put("javaHome", p.javaHome());
@@ -335,16 +350,22 @@ public class ExternalAddNodeReadinessService {
       payload.put("kafkaVersion", cluster.getKafkaVersion());
       payload.put("kafkaClusterId", cluster.getKafkaClusterId());
       payload.put("brokerPort", String.valueOf(request.brokerPort()));
-      var ports = new TreeSet<String>();
-      ports.add(String.valueOf(request.brokerPort()));
-      if(p.brokerJmxPort()!=null&&p.brokerJmxPort()>0)ports.add(p.brokerJmxPort().toString());
-      nodes.findByClusterId(clusterId).stream()
+      var ports = new LinkedHashSet<String>();
+      if (hasBroker) {
+        ports.add(String.valueOf(request.brokerPort()));
+        if(p.brokerJmxPort()!=null&&p.brokerJmxPort()>0)ports.add(p.brokerJmxPort().toString());
+        if(p.brokerJmxPort()==null) nodes.findByClusterId(clusterId).stream()
           .filter(
               n ->
                   Boolean.TRUE.equals(n.getIsBroker())
                       && n.getJmxExporterPort() != null
                       && n.getJmxExporterPort() > 0)
           .forEach(n -> ports.add(n.getJmxExporterPort().toString()));
+      }
+      if ("controller".equals(storageRole) || "separate".equals(storageRole)) {
+        ports.add(Integer.toString(p.controllerPort()==null ? 9093 : p.controllerPort()));
+        if (p.controllerJmxPort()!=null&&p.controllerJmxPort()>0) ports.add(p.controllerJmxPort().toString());
+      }
       payload.put("ports", List.copyOf(ports));
       payload.put("parcelDir", request.parcelDir());
       payload.put("artifactChecksum", artifact.checksum());
@@ -364,66 +385,71 @@ public class ExternalAddNodeReadinessService {
       Set<String> clientIds = new HashSet<>();
       int brokerCount = 0, controllerCount = 0;
       Map<String, Set<String>> roles = new TreeMap<>();
-      for (var n : nodes.findByClusterId(clusterId)) {
-        var rs = roles.computeIfAbsent(n.getAgentId(), key -> new TreeSet<>());
-        if (Boolean.TRUE.equals(n.getIsBroker())) rs.add("broker");
-        if (Boolean.TRUE.equals(n.getIsController())) rs.add("controller");
-      }
-      for (String host : policy.externalClientProbeHostIdsOrDefault()) {
-        var matches =
-            agents.findAll().stream()
-                .filter(a -> host.equals(a.getId()) || host.equals(a.getHostname()))
-                .toList();
-        if (matches.size() != 1)
-          throw conflict("Resolve each configured client probe host to one external agent.");
-        roles.computeIfAbsent(matches.getFirst().getId(), key -> new TreeSet<>()).add("client");
-        clientIds.add(matches.getFirst().getId());
-      }
-      if (roles.size() > 128) throw conflict("Readiness probe scope exceeds 128 enrolled hosts.");
-      var kafkaEndpoints = new ArrayList<>(live.brokerEndpoints());
-      kafkaEndpoints.addAll(live.controllerEndpoints());
-      for (var entry : roles.entrySet()) {
-        var peer = agent(entry.getKey());
-        requireAgent(peer);
-        guardAgent(peer);
-        String sourceIp = probeSourceAddress(peer, kafkaEndpoints);
-        String token = UUID.randomUUID().toString();
-        String role = String.join(",", entry.getValue()).toUpperCase(Locale.ROOT);
-        peers.add(
-            Map.of(
-                "hostId",
-                peer.getId(),
-                "sourceIp",
-                sourceIp,
-                "roles",
-                role,
-                "token",
-                token));
-        if (entry.getValue().contains("broker")) brokerCount++;
-        if (entry.getValue().contains("controller")) controllerCount++;
-        enqueue(
-            id,
-            peer.getId(),
-            "PROBE",
-            Map.of(
-                "hostId",
-                peer.getId(),
-                "targetIp",
-                request.hostIp(),
-                "targetPort",
-                String.valueOf(request.brokerPort()),
-                "token",
-                token,
-                "measureThroughput",
-                policy.getMinBrokerNetworkMiBps() > 0 && entry.getValue().contains("broker"),
-                "expiresAt",
-                expires.toString()),
-            expires);
+      if (hasBroker) {
+        for (var n : nodes.findByClusterId(clusterId)) {
+          var rs = roles.computeIfAbsent(n.getAgentId(), key -> new TreeSet<>());
+          if (Boolean.TRUE.equals(n.getIsBroker())) rs.add("broker");
+          if (Boolean.TRUE.equals(n.getIsController())) rs.add("controller");
+        }
+        for (String host : policy.externalClientProbeHostIdsOrDefault()) {
+          var matches =
+              agents.findAll().stream()
+                  .filter(a -> host.equals(a.getId()) || host.equals(a.getHostname()))
+                  .toList();
+          if (matches.size() != 1)
+            throw conflict("Resolve each configured client probe host to one external agent.");
+          String clientId = matches.getFirst().getId();
+          if (!clientId.equals(candidate.getId())) {
+            roles.computeIfAbsent(clientId, key -> new TreeSet<>()).add("client");
+            clientIds.add(clientId);
+          }
+        }
+        if (roles.size() > 128) throw conflict("Readiness probe scope exceeds 128 enrolled hosts.");
+        var kafkaEndpoints = new ArrayList<>(live.brokerEndpoints());
+        kafkaEndpoints.addAll(live.controllerEndpoints());
+        for (var entry : roles.entrySet()) {
+          var peer = agent(entry.getKey());
+          requireAgent(peer);
+          guardAgent(peer);
+          String sourceIp = probeSourceAddress(peer, kafkaEndpoints);
+          String token = UUID.randomUUID().toString();
+          String role = String.join(",", entry.getValue()).toUpperCase(Locale.ROOT);
+          peers.add(
+              Map.of(
+                  "hostId",
+                  peer.getId(),
+                  "sourceIp",
+                  sourceIp,
+                  "roles",
+                  role,
+                  "token",
+                  token));
+          if (entry.getValue().contains("broker")) brokerCount++;
+          if (entry.getValue().contains("controller")) controllerCount++;
+          enqueue(
+              id,
+              peer.getId(),
+              "PROBE",
+              Map.of(
+                  "hostId",
+                  peer.getId(),
+                  "targetIp",
+                  request.hostIp(),
+                  "targetPort",
+                  String.valueOf(request.brokerPort()),
+                  "token",
+                  token,
+                  "measureThroughput",
+                  policy.getMinBrokerNetworkMiBps() > 0 && entry.getValue().contains("broker"),
+                  "expiresAt",
+                  expires.toString()),
+              expires);
+        }
       }
       payload.put("peerProbes", peers);
       payload.put("expectedBrokerProbeCount", brokerCount);
       payload.put("expectedControllerProbeCount", controllerCount);
-      payload.put("expectedClientProbeCount", Math.max(1, clientIds.size()));
+      payload.put("expectedClientProbeCount", clientIds.size());
       enqueue(id, candidate.getId(), "INSPECT", payload, expires);
     }
     return get(clusterId, id, ownerJob);
@@ -800,6 +826,7 @@ public class ExternalAddNodeReadinessService {
         || !"add-node/v1".equals(report.path("schemaVersion").asText())
         || !agentId.equals(report.path("hostId").asText())
         || !Objects.equals(request.get("contextHash"), report.path("contextHash").asText())
+        || !Objects.toString(request.get("storageRole"), "").equals(report.path("storageRole").asText(""))
         || !report.path("checks").isArray())
       throw conflict("Inspection evidence identity/context mismatch.");
     Set<String> codes = new HashSet<>();
@@ -850,6 +877,8 @@ public class ExternalAddNodeReadinessService {
       throw new IllegalArgumentException(
           "Provide an explicit registered host, listener and candidate profile.");
     var profile = r.deploymentSettings();
+    if (r.storageRole()!=null && !Set.of("broker","controller","separate").contains(r.storageRole()))
+      throw new IllegalArgumentException("Select a supported Add Node role.");
     for (String value :
         new String[] {
           profile.installPath(),

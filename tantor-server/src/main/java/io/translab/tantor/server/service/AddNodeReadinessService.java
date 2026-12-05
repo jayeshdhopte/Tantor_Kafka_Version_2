@@ -65,7 +65,8 @@ public class AddNodeReadinessService {
         Host host = requireHost(hostId);
         AddNodeProtectedHostGuard.host(host, inspectionPolicy);
         AddNodeProtectedHostGuard.cluster(cluster, hosts, inspectionPolicy, mapper);
-        policy.getClientProbeHostIds().forEach(peer -> AddNodeProtectedHostGuard.hostId(peer, hosts, inspectionPolicy));
+        if (!"controller".equals(storageRole))
+            policy.getClientProbeHostIds().forEach(peer -> AddNodeProtectedHostGuard.hostId(peer, hosts, inspectionPolicy));
         if (!hostStatus.isInfrastructureHost(host) || !hostStatus.isOnline(host))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "An online enrolled deployment agent is required.");
         if(settings!=null&&!KafkaExpansionRuntimeInspection.supported(host.getAgentVersion(),9))throw new ResponseStatusException(HttpStatus.CONFLICT,"Custom deployment layouts require internal agent addnode.9 or newer.");
@@ -117,7 +118,15 @@ public class AddNodeReadinessService {
         request.put("securityMode", first(text(config, "security_mode", "listener_security_protocol"), deployment.getSecurityMode()));
         request.put("quorumMode", observation.quorumMode());
         request.put("heapXmx", brokerHeap(cluster,config));
-        request.put("ports", plannedPorts(cluster, config, settings, brokerPort));
+        var ports = new LinkedHashSet<String>();
+        if (!"controller".equals(storageRole)) ports.addAll(plannedPorts(cluster, config, settings, brokerPort));
+        if (settings!=null && Set.of("controller","separate").contains(storageRole)) {
+            if (settings.controllerPort()!=null) ports.add(settings.controllerPort().toString());
+            else for (String endpoint : observation.controllerEndpoints()) ports.add(endpoint.substring(endpoint.lastIndexOf(':')+1));
+            if (settings.controllerJmxPort()!=null && settings.controllerJmxPort()>0) ports.add(settings.controllerJmxPort().toString());
+        }
+        ports.removeIf(String::isBlank);
+        request.put("ports", List.copyOf(ports));
         request.put("limitNofile", deployment.getLimitNofile());
         request.put("minAvailableMemoryMb", policy.getMinAvailableMemoryMb());
         request.put("minDiskGb", policy.getMinDiskGb());
@@ -153,8 +162,10 @@ public class AddNodeReadinessService {
         // Client-origin coverage is explicit policy, never inferred from a peer-side dial.
         var probes = new ArrayList<Map<String, String>>();
         var peerIds = new LinkedHashSet<String>();
-        cluster.getServices().forEach(s -> peerIds.add(s.getHostId()));
-        peerIds.addAll(policy.getClientProbeHostIds());
+        if (!"controller".equals(storageRole)) {
+            cluster.getServices().forEach(s -> peerIds.add(s.getHostId()));
+            peerIds.addAll(policy.getClientProbeHostIds());
+        }
         if (peerIds.size() > 128) throw new ResponseStatusException(HttpStatus.CONFLICT, "Readiness peer scope exceeds 128 hosts; configure an approved bounded inspection policy.");
         for (String peerId : peerIds) {
             Host peer = hosts.findById(peerId).orElse(null);
@@ -170,7 +181,8 @@ public class AddNodeReadinessService {
         request.put("peerProbes", probes);
         request.put("expectedBrokerProbeCount", cluster.getServices().stream().filter(s -> s.getRole().contains("broker")).map(ClusterServiceAssignment::getHostId).distinct().count());
         request.put("expectedControllerProbeCount", cluster.getServices().stream().filter(s -> s.getRole().contains("controller")).map(ClusterServiceAssignment::getHostId).distinct().count());
-        request.put("expectedClientProbeCount", policy.getClientProbeHostIds().size());
+        request.put("expectedClientProbeCount", "controller".equals(storageRole) ? 0
+                : policy.getClientProbeHostIds().stream().filter(id -> !hostId.equals(id)).distinct().count());
         var parameters = new LinkedHashMap<String, String>();
         parameters.put("readiness_request", json(request));
         parameters.put("readiness_backend", json(checks));

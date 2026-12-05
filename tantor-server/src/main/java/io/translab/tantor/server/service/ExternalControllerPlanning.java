@@ -119,10 +119,16 @@ public class ExternalControllerPlanning {
             ? readiness.executionEvidence(clusterId, request.commonPreviewId(), null)
             : readiness.controllerEvidence(clusterId, request.commonPreviewId());
     var observed = common.request();
+    String expectedRole = request.separateProcesses() ? "separate" : "controller";
+    if (observed.storageRole()!=null && !expectedRole.equals(observed.storageRole()))
+      throw new IllegalArgumentException("Run readiness for the selected controller layout.");
+    Integer reviewedPort = observed.deploymentSettings().controllerPort();
+    if (observed.storageRole()!=null && request.controllerPort()!=(reviewedPort==null?9093:reviewedPort))
+      throw new IllegalArgumentException("Run readiness again for the selected controller listener port.");
     var settings = observed.deploymentSettings().withJavaHome(AddNodeDeploymentSettings.verifiedJavaHome(
         observed.deploymentSettings().javaHome(), common.preview().checks()));
     var r = new ExternalAddNodeReadinessService.Request(observed.agentId(), observed.hostIp(), observed.parcelDir(),
-        observed.artifactId(), observed.brokerPort(), observed.brokerRack(), settings);
+        observed.artifactId(), observed.brokerPort(), observed.brokerRack(), settings, observed.storageRole());
     if (request.separateProcesses()) readiness.requireSeparateAgent(r.agentId(), false);
     readiness.assertControllerScope(clusterId, r.agentId(), false);
     var members = nodes.findByClusterId(clusterId);

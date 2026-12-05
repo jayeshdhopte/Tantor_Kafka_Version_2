@@ -40,6 +40,28 @@ func TestPrecheckUsesStorageForSelectedRoles(t *testing.T) {
 	}
 }
 
+func TestControllerPortCheckIgnoresTheBrokerListener(t *testing.T) {
+	broker, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer broker.Close()
+	_, brokerPort, err := net.SplitHostPort(broker.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Request{StorageRole: "controller", HostIP: "127.0.0.1", BrokerPort: brokerPort, Ports: []string{"0"}}
+	for _, tc := range []struct{ port, status string }{{"0", "PASS"}, {brokerPort, "FAIL"}} {
+		r.Ports = []string{tc.port}
+		report := Inspect(context.Background(), r, "candidate", &readOnlyExecutor{})
+		for _, check := range report.Checks {
+			if check.Code == "B05" && check.Status != tc.status {
+				t.Fatalf("port %s returned %s, want %s", tc.port, check.Status, tc.status)
+			}
+		}
+	}
+}
+
 type readOnlyExecutor struct{ commands []string }
 
 func (e *readOnlyExecutor) Run(_ context.Context, cmd string, args ...string) (string, string, error) {

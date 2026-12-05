@@ -165,7 +165,11 @@ func Inspect(ctx context.Context, r Request, hostID string, exec executor.Execut
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	report := Report{SchemaVersion: "add-node/v1", HostID: hostID, ContextHash: r.ContextHash, StorageRole: r.StorageRole}
-	probe, probeErr := listenProbe(ctx, net.JoinHostPort(r.HostIP, r.BrokerPort), r.PeerProbes, r.MinBrokerNetworkMiBps > 0)
+	var probe *probeSession
+	var probeErr error
+	if r.StorageRole != "controller" {
+		probe, probeErr = listenProbe(ctx, net.JoinHostPort(r.HostIP, r.BrokerPort), r.PeerProbes, r.MinBrokerNetworkMiBps > 0)
+	}
 	if probe != nil {
 		defer probe.listener.Close()
 	}
@@ -327,7 +331,7 @@ done`, append([]string{r.RuntimeUser, strconv.Itoa(r.MinDiskGb * 1024 * 1024), s
 	portsFree := probeErr == nil
 	listeners := []net.Listener{}
 	for _, port := range r.Ports {
-		if port == r.BrokerPort {
+		if r.StorageRole != "controller" && port == r.BrokerPort {
 			continue
 		}
 		listener, err := net.Listen("tcp", net.JoinHostPort("", port))
@@ -345,7 +349,7 @@ done`, append([]string{r.RuntimeUser, strconv.Itoa(r.MinDiskGb * 1024 * 1024), s
 	} else {
 		state = "FAIL"
 	}
-	put("B05", "Broker and auxiliary ports", state, "All planned TCP ports free", r.Ports, "Resolve port conflicts; no service was stopped.")
+	put("B05", "Selected process and auxiliary ports", state, "All planned TCP ports free", r.Ports, "Resolve port conflicts; no service was stopped.")
 	connected := probeEndpoints(ctx, append(append([]string{}, r.BrokerEndpoints...), r.ControllerEndpoints...))
 	if connected && len(r.ControllerEndpoints) > 0 && len(r.BrokerEndpoints) > 0 {
 		state = "PASS"
@@ -369,8 +373,11 @@ done`, append([]string{r.RuntimeUser, strconv.Itoa(r.MinDiskGb * 1024 * 1024), s
 		} else if count == test.expected && identityOK && (test.role == "CLIENT" || connected) {
 			state = "PASS"
 		}
-		put(test.code, test.name, state, fmt.Sprintf("Nonce-bound probes from %d configured %s host(s)", test.expected, test.role), count,
-			"Configure enrolled client probe hosts and keep all required peer agents online; resolve routing/firewall failures. This is a route probe, not post-start Kafka verification.")
+		remedy := "Verify the required probe agents are online and check routing and firewall access to the candidate listener."
+		if test.role == "CLIENT" && test.expected == 0 {
+			remedy = "Configure at least one enrolled client probe host other than the candidate."
+		}
+		put(test.code, test.name, state, fmt.Sprintf("Nonce-bound probes from %d configured %s host(s)", test.expected, test.role), count, remedy)
 	}
 	if checks["B03"].Status == "PASS" && (r.MinDiskWriteMiBps > 0 || r.MinBrokerNetworkMiBps > 0) {
 		state, remedy := "PASS", ""

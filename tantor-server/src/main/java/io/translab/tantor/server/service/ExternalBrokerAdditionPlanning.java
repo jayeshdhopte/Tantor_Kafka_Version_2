@@ -112,6 +112,8 @@ public class ExternalBrokerAdditionPlanning {
     var evidence = readiness.executionEvidence(clusterId, previewId, ownerJob);
     var preview = evidence.preview();
     var r = evidence.request();
+    if (r.storageRole()!=null && !"broker".equals(r.storageRole()))
+      throw conflict("Run readiness for a broker-only addition.");
     var v = evidence.inspectionParameters();
     var snapshot = external.resolve(clusterId);
     snapshot.setKafkaClusterId(text(v, "kafkaClusterId"));

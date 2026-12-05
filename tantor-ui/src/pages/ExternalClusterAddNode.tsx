@@ -119,7 +119,7 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
   const runChecks = async () => {
     invalidate(); const abort = new AbortController(); requestRef.current = abort; setChecking(true);
     try {
-      const response = await fetch(readinessUrl, { method: 'POST', signal: abort.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agentId: hostId, hostIp, parcelDir: settings.artifactsDirectory || initialSettings.artifactsDirectory, artifactId, brokerPort: role === 'controller' ? 9092 : settings.brokerPort ?? 9092, deploymentSettings: addNodeSettingsRequest(settings, role) }) });
+      const response = await fetch(readinessUrl, { method: 'POST', signal: abort.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agentId: hostId, hostIp, parcelDir: settings.artifactsDirectory || initialSettings.artifactsDirectory, artifactId, brokerPort: role === 'controller' ? 9092 : settings.brokerPort ?? 9092, storageRole: role === 'broker' ? undefined : role, deploymentSettings: addNodeSettingsRequest(settings, role) }) });
       const body = await response.json().catch(() => null);
       if (!response.ok) throw new Error(body?.message || `Readiness could not run (${response.status}).`);
       if (!body?.id || !Array.isArray(body.checks) || !Number.isFinite(Date.parse(body.expiresAt)) || body.deploymentEnabled !== false) throw new Error('The server returned invalid external readiness evidence.');
@@ -245,7 +245,7 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                     <button className="cd-prereqs-check-btn" disabled={!canNavigate || readinessRunning || stagingPackage || submitting || submissionUnknown || controllerAccepted || Boolean(accepted)} onClick={() => void runChecks()}><ShieldCheck size={16} /> {readinessRunning ? 'Running precheck…' : readiness || readinessError ? 'Run Precheck Again' : 'Run Precheck'}</button></div>
                     <AddNodePrecheckStatus running={readinessRunning} passed={role === 'controller' ? commonFresh : freshPass}
                       expired={readinessExpired} error={readinessError} commonOnly={role !== 'broker'}
-                      checks={readiness?.checks.filter(check => role !== 'controller' || check.code === 'B09' || !check.code.startsWith('B'))} />
+                      checks={readiness?.checks.filter(check => role !== 'controller' || ['B05', 'B09', 'B10'].includes(check.code) || !check.code.startsWith('B'))} />
                     {previewId && readiness && <AddNodePackageStage key={previewId} base={readinessUrl}
                       previewId={previewId} eligible={!readinessExpired && packageStageAvailable(readiness.status, readiness.checks)}
                       disabled={!canNavigate || readinessRunning} onReady={() => void runChecks()} onBusy={setStagingPackage} />}

@@ -52,6 +52,9 @@ public class KafkaExpansionPlanCollector {
         String requiredStorageRole = input.layout()==KafkaExpansionWorkflow.Layout.SEPARATE?"separate":"controller";
         if (!storageRole.isEmpty() && !requiredStorageRole.equals(storageRole))
             throw conflict("Run the storage precheck for the selected process layout.");
+        if ("controller".equals(storageRole) && !Set.of("B05","B10").stream().allMatch(code ->
+                common.checks().stream().anyMatch(check -> code.equals(check.code()) && "PASS".equals(check.status()))))
+            throw conflict("The controller listener ports and Kafka package must pass precheck.");
         if(input.layout()==KafkaExpansionWorkflow.Layout.SEPARATE&&!input.brokerRack().equals(profile.path("brokerRack").asText()))
             throw conflict("Broker rack changed after common checks.");
         String javaHome = AddNodeDeploymentSettings.verifiedJavaHome(profile.path("javaHome").asText(), common.checks());

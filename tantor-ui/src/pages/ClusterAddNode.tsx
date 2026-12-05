@@ -163,7 +163,9 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
   const controllerCount = liveControllerCount ?? inventoryControllerCount;
   const confirmationRequired = controllerCount === 1 || controllerCount === 2;
   const canPrecheck = canPreview && (!confirmationRequired || acknowledgedControllerCount === controllerCount);
-  const precheckPassed = readiness.commonPassed && (role === 'controller' || readiness.brokerPassed);
+  const controllerChecksPassed = ['B05', 'B10'].every(code =>
+    readiness.preview?.checks.some(check => check.code === code && check.status === 'PASS'));
+  const precheckPassed = readiness.commonPassed && (role === 'controller' ? controllerChecksPassed : readiness.brokerPassed);
   const runPrecheck = () => { if (canPrecheck) void readiness.run(); };
   const selectRole = (value: typeof role) => {
     setRole(value);
@@ -254,7 +256,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                   <button className="cd-prereqs-check-btn" disabled={!canPrecheck || readiness.running || stagingPackage} onClick={runPrecheck}><ShieldCheck size={16} /> {readiness.preview || readiness.error ? 'Run Precheck Again' : 'Run Precheck'}</button></div>
                   <AddNodePrecheckStatus running={readiness.running} passed={precheckPassed}
                     expired={readiness.expired || ['EXPIRED', 'STALE'].includes(readiness.preview?.status ?? '')} error={readiness.error}
-                    checks={readiness.preview?.checks.filter(check => role !== 'controller' || check.phase === 'COMMON')} commonOnly={role !== 'broker'} />
+                    checks={readiness.preview?.checks.filter(check => role !== 'controller' || check.phase === 'COMMON' || ['B05', 'B10'].includes(check.code))} commonOnly={role !== 'broker'} />
                   {readiness.preview && <AddNodePackageStage key={readiness.preview.previewId}
                     base={`/api/v1/ui/clusters/${encodeURIComponent(clusterId)}/add-node/previews`}
                     previewId={readiness.preview.previewId}
