@@ -48,6 +48,10 @@ public class KafkaExpansionPlanCollector {
         var commonTask=tasks.findById(input.commonPreviewId()).filter(t->clusterId.equals(t.getClusterId())&&input.hostId().equals(t.getHostId())&&AddNodeReadinessService.COMMAND.equals(t.getCommand())).orElseThrow(()->conflict("Common observation belongs to another scope."));
         var parameters=tree(commonTask.getParameters());
         var profile=tree(parameters.path("readiness_request").asText());
+        String storageRole = profile.path("storageRole").asText("");
+        String requiredStorageRole = input.layout()==KafkaExpansionWorkflow.Layout.SEPARATE?"separate":"controller";
+        if (!storageRole.isEmpty() && !requiredStorageRole.equals(storageRole))
+            throw conflict("Run the storage precheck for the selected process layout.");
         if(input.layout()==KafkaExpansionWorkflow.Layout.SEPARATE&&!input.brokerRack().equals(profile.path("brokerRack").asText()))
             throw conflict("Broker rack changed after common checks.");
         String javaHome = AddNodeDeploymentSettings.verifiedJavaHome(profile.path("javaHome").asText(), common.checks());

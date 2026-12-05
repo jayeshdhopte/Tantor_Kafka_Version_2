@@ -97,7 +97,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
   const [previewRevision, setPreviewRevision] = useState(0);
   const [acknowledgedControllerCount, setAcknowledgedControllerCount] = useState<number>();
   const [role, setRole] = useState<AddNodeRole>('broker');
-  const readiness = useAddNodeReadiness(clusterId, hostId, previewRevision, deploymentSettings && addNodeSettingsRequest(deploymentSettings, role));
+  const readiness = useAddNodeReadiness(clusterId, hostId, previewRevision, deploymentSettings && addNodeSettingsRequest(deploymentSettings, role), role === 'broker' ? undefined : role);
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {

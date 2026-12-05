@@ -27,6 +27,7 @@ import (
 )
 
 type Request struct {
+	StorageRole                  string           `json:"storageRole,omitempty"`
 	ConfigDirectory              string           `json:"configDirectory"`
 	DeploymentSettings           *layout.Settings `json:"deploymentSettings,omitempty"`
 	SchemaVersion                string           `json:"schemaVersion"`
@@ -82,6 +83,7 @@ type Report struct {
 	HostID        string  `json:"hostId"`
 	ContextHash   string  `json:"contextHash"`
 	Checks        []Check `json:"checks"`
+	StorageRole   string  `json:"storageRole,omitempty"`
 }
 
 var codes = []string{"C09", "C10", "C12", "C13", "C14", "C15", "C16", "C17", "C18", "C19", "C20", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B10", "B11"}
@@ -95,6 +97,15 @@ func Validate(raw, hostID string) (Request, error) {
 	}
 	if r.SchemaVersion != "add-node/v1" || r.HostID != hostID || len(r.ContextHash) != 64 {
 		return r, fmt.Errorf("readiness identity or schema mismatch")
+	}
+	switch r.StorageRole {
+	case "", "broker":
+	case "controller", "separate":
+		if r.DeploymentSettings == nil {
+			return r, fmt.Errorf("selected storage role requires explicit deployment settings")
+		}
+	default:
+		return r, fmt.Errorf("unknown Add Node storage role")
 	}
 	if r.ContextStartedAt.IsZero() || r.ContextStartedAt.After(time.Now().Add(5*time.Second)) || !r.ExpiresAt.After(time.Now()) {
 		return r, fmt.Errorf("readiness request expired or clock is inconsistent")
@@ -153,7 +164,7 @@ func Validate(raw, hostID string) (Request, error) {
 func Inspect(ctx context.Context, r Request, hostID string, exec executor.Executor) Report {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	report := Report{SchemaVersion: "add-node/v1", HostID: hostID, ContextHash: r.ContextHash}
+	report := Report{SchemaVersion: "add-node/v1", HostID: hostID, ContextHash: r.ContextHash, StorageRole: r.StorageRole}
 	probe, probeErr := listenProbe(ctx, net.JoinHostPort(r.HostIP, r.BrokerPort), r.PeerProbes, r.MinBrokerNetworkMiBps > 0)
 	if probe != nil {
 		defer probe.listener.Close()
@@ -215,8 +226,9 @@ echo 'No matching Kafka units or processes'`)
 	if r.MetadataPath != "" {
 		paths = append(paths, r.MetadataPath)
 	}
-	storageOK := len(paths) > 0
-	for _, p := range paths {
+	selectedData, selectedLogs := r.selectedStorage(paths)
+	storageOK := len(selectedData) > 0
+	for _, p := range selectedData {
 		if err := emptyStorage(p); err != nil {
 			storageOK = false
 		}
@@ -226,7 +238,7 @@ echo 'No matching Kafka units or processes'`)
 	} else {
 		state = "FAIL"
 	}
-	put("C13", "Existing storage identity", state, "All intended data/metadata paths absent or empty, no symlinks", map[string]any{"paths": paths, "empty": storageOK}, "Inspect conflicting data manually; this preview never deletes or reformats it.")
+	put("C13", "Existing storage identity", state, "All intended data/metadata paths absent or empty, no symlinks", map[string]any{"paths": selectedData, "empty": storageOK}, "Inspect conflicting data manually; this preview never deletes or reformats it.")
 	put("B02", "Broker storage layout", state, "Distinct validated broker data paths and effective metadata path", paths, "Resolve storage conflicts and mount policy before proceeding.")
 
 	archive := findArchive(r)
@@ -263,22 +275,32 @@ systemctl --version | head -n1
 load=$(cut -d' ' -f1 /proc/loadavg); cpus=$(getconf _NPROCESSORS_ONLN)
 printf 'MemAvailableKiB=%s load1=%s cpus=%s\n' "$free_kb" "$load" "$cpus"
 [ -n "$free_kb" ] && [ "$free_kb" -ge "$1" ] && awk -v l="$load" -v c="$cpus" 'BEGIN { exit !(c>0 && l<=c) }'`, strconv.Itoa(r.MinAvailableMemoryMb*1024))
-	_, mountsOK := measure("C19", "Persistent mounts and access", "Explicit non-root persistent mount; free space/inodes; service-user access", `[ "$#" -ge 5 ] || exit 1
+	mountOutput, mountsOK := measure("C19", "Persistent mounts and access", "Explicit non-root persistent mount; free space/inodes; service-user access", `[ "$#" -ge 5 ] || exit 1
 user=$1; min_kb=$2; min_inodes=$3; shift 3
 for path in "$@"; do
   parent=$path; while [ ! -e "$parent" ] && [ "$parent" != / ]; do parent=$(dirname -- "$parent"); done
   target=$(findmnt -n -o TARGET -T "$parent") || exit 1
   fstype=$(findmnt -n -o FSTYPE -T "$parent") || exit 1
   options=$(findmnt -n -o OPTIONS -T "$parent") || exit 1
+  [ -n "$target" ] && [ "$target" != / ] || { printf 'FAIL: %s must be on a non-root persistent mount.\n' "$path"; exit 1; }
+  case "$fstype" in tmpfs|ramfs|overlay) printf 'FAIL: %s uses unsupported filesystem %s.\n' "$path" "$fstype"; exit 1;; esac
+  case ",$options," in *,ro,*) printf 'FAIL: %s is on a read-only mount.\n' "$path"; exit 1;; esac
+  [ "$(df -Pk -- "$parent" | tail -n1 | awk '{print $4}')" -ge "$min_kb" ] || { printf 'FAIL: %s has less than %s GiB free.\n' "$path" "$((min_kb/1048576))"; exit 1; }
+  [ "$(df -Pi -- "$parent" | tail -n1 | awk '{print $4}')" -ge "$min_inodes" ] || { printf 'FAIL: %s has fewer than %s free inodes.\n' "$path" "$min_inodes"; exit 1; }
+  runuser -u "$user" -- test -w "$parent" && runuser -u "$user" -- test -x "$parent" ||
+    { printf 'FAIL: %s needs write and traverse access to %s for %s.\n' "$path" "$parent" "$user"; exit 1; }
   printf '%s: mount=%s type=%s\n' "$path" "$target" "$fstype"
-  [ -n "$target" ] && [ "$target" != / ] || exit 1
-  case "$fstype" in tmpfs|ramfs|overlay) exit 1;; esac
-  case ",$options," in *,ro,*) exit 1;; esac
-  [ "$(df -Pk -- "$parent" | tail -n1 | awk '{print $4}')" -ge "$min_kb" ] || exit 1
-  [ "$(df -Pi -- "$parent" | tail -n1 | awk '{print $4}')" -ge "$min_inodes" ] || exit 1
-  runuser -u "$user" -- test -w "$parent" || exit 1
-  runuser -u "$user" -- test -x "$parent" || exit 1
-done`, append([]string{r.RuntimeUser, strconv.Itoa(r.MinDiskGb * 1024 * 1024), strconv.Itoa(r.MinInodes)}, append(paths, r.LogPath)...)...)
+done`, append([]string{r.RuntimeUser, strconv.Itoa(r.MinDiskGb * 1024 * 1024), strconv.Itoa(r.MinInodes)}, append(selectedData, selectedLogs...)...)...)
+	if !mountsOK {
+		for _, line := range strings.Split(mountOutput, "\n") {
+			if reason, found := strings.CutPrefix(line, "FAIL: "); found {
+				check := checks["C19"]
+				check.Remedy = reason
+				checks["C19"] = check
+				break
+			}
+		}
+	}
 	var availableKiB int64
 	_, memoryErr := fmt.Sscanf(resources, "MemAvailableKiB=%d", &availableKiB)
 	heap := heapBytes(r.HeapXmx)
@@ -398,6 +420,21 @@ done`, append([]string{r.RuntimeUser, strconv.Itoa(r.MinDiskGb * 1024 * 1024), s
 		report.Checks = append(report.Checks, checks[code])
 	}
 	return report
+}
+
+func (r Request) selectedStorage(brokerData []string) (data, logs []string) {
+	if r.StorageRole != "controller" {
+		data = append(data, brokerData...)
+		logs = append(logs, r.LogPath)
+	}
+	if settings := r.DeploymentSettings; settings != nil && (r.StorageRole == "controller" || r.StorageRole == "separate") {
+		data = append(data, settings.ControllerDataPaths...)
+		if settings.ControllerMetadataPath != "" {
+			data = append(data, settings.ControllerMetadataPath)
+		}
+		logs = append(logs, settings.ControllerLogPath)
+	}
+	return data, logs
 }
 
 func runtimeParcelAccess(ctx context.Context, root, jar, user string, exec executor.Executor) error {

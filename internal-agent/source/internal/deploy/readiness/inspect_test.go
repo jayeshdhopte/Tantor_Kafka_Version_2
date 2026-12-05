@@ -9,10 +9,36 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"io.translab/tantor-agent/internal/deploy/layout"
 )
+
+func TestPrecheckUsesStorageForSelectedRoles(t *testing.T) {
+	r := Request{LogPath: "/data/broker-logs", DeploymentSettings: &layout.Settings{
+		ControllerDataPaths: []string{"/data/controller-data"}, ControllerMetadataPath: "/data/controller-metadata",
+		ControllerLogPath: "/data/controller-logs",
+	}}
+	broker := []string{"/data/broker-data"}
+	controller := []string{"/data/controller-data", "/data/controller-metadata"}
+	for _, tc := range []struct {
+		role       string
+		data, logs []string
+	}{
+		{"", broker, []string{"/data/broker-logs"}},
+		{"controller", controller, []string{"/data/controller-logs"}},
+		{"separate", append(slices.Clone(broker), controller...), []string{"/data/broker-logs", "/data/controller-logs"}},
+	} {
+		r.StorageRole = tc.role
+		data, logs := r.selectedStorage(broker)
+		if !slices.Equal(data, tc.data) || !slices.Equal(logs, tc.logs) {
+			t.Fatalf("role %q checked data %v and logs %v", tc.role, data, logs)
+		}
+	}
+}
 
 type readOnlyExecutor struct{ commands []string }
 

@@ -29,7 +29,9 @@ public class AddNodeReadinessController {
     public ResponseEntity<?> start(@RequestHeader(value="Authorization", required=false) String auth,
                                   @PathVariable UUID clusterId, @RequestBody Request request) {
         if (!permissions.canAccess(auth, RoleAuthenticationUtil.ADD_NODE)) return ResponseEntity.status(403).build();
-        return ResponseEntity.status(HttpStatus.ACCEPTED).body(service.start(clusterId, request.hostId(),request.brokerRack(),request.deploymentSettings()));
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(request.storageRole()==null
+                ? service.start(clusterId, request.hostId(),request.brokerRack(),request.deploymentSettings())
+                : service.start(clusterId, request.hostId(),request.brokerRack(),request.deploymentSettings(),request.storageRole()));
     }
     @GetMapping("/{previewId}")
     public ResponseEntity<?> get(@RequestHeader(value="Authorization", required=false) String auth,

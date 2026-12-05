@@ -28,6 +28,7 @@ public record BrokerAdditionPlan(String schemaVersion, UUID operationId, String 
         if(preview.checks().stream().anyMatch(c -> !"PASS".equals(c.status()) || !seen.add(c.code())) || !seen.containsAll(required))
             throw new IllegalArgumentException("Complete, unique passing check evidence is required.");
         var p = preview.brokerPlan();
+        if ("controller".equals(p.get("storageRole"))) throw new IllegalArgumentException("Broker storage readiness is required.");
         if(!"PLAINTEXT".equals(value(p,"securityMode"))) throw new IllegalArgumentException("This broker contract currently supports inherited PLAINTEXT only.");
         String javaHome = AddNodeDeploymentSettings.verifiedJavaHome(value(p,"javaHome"), preview.checks());
         var settings = p.get("deploymentSettings") == null ? null : new com.fasterxml.jackson.databind.ObjectMapper()

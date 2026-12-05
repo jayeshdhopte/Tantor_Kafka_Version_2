@@ -44,8 +44,16 @@ public class AddNodeReadinessService {
         return startForOperation(clusterId,hostId,ownerJob,"");
     }
     public Preview start(UUID clusterId,String hostId,String rack,AddNodeDeploymentSettings settings){return startForOperation(clusterId,hostId,null,rack,settings==null?deploymentSettings(clusterId):settings);}
+    public Preview start(UUID clusterId,String hostId,String rack,AddNodeDeploymentSettings settings,String storageRole){
+        return startForOperation(clusterId,hostId,null,rack,settings==null?deploymentSettings(clusterId):settings,storageRole);
+    }
     public Preview startForOperation(UUID clusterId,String hostId,UUID ownerJob,String requestedRack) {return startForOperation(clusterId,hostId,ownerJob,requestedRack,null);}
     public Preview startForOperation(UUID clusterId,String hostId,UUID ownerJob,String requestedRack,AddNodeDeploymentSettings settings) {
+        return startForOperation(clusterId,hostId,ownerJob,requestedRack,settings,"");
+    }
+    private Preview startForOperation(UUID clusterId,String hostId,UUID ownerJob,String requestedRack,AddNodeDeploymentSettings settings,String storageRole) {
+        if(!Set.of("","broker","controller","separate").contains(storageRole))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown Add Node storage role.");
         var cluster = requireCluster(clusterId);
         var config = config(cluster);
         if(settings!=null)settings=settings.withRuntimeDefaults(
@@ -136,7 +144,8 @@ public class AddNodeReadinessService {
             checks.add(new Check("ARTIFACT_CATALOG", "Approved artifact catalog", "COMMON", "UNKNOWN", "One approved matching artifact and SHA-256", "Unavailable or ambiguous",
                     "Make a matching Kafka artifact AVAILABLE with SHA-256; pin artifact_id if several match.", started, "ARTIFACT_API"));
         }
-        String fingerprint = settingsFingerprint(rackFingerprint(fingerprint(cluster, host, artifactId, artifactHash),brokerRack),settings);
+        if (!storageRole.isEmpty()) request.put("storageRole",storageRole);
+        String fingerprint = storageFingerprint(settingsFingerprint(rackFingerprint(fingerprint(cluster, host, artifactId, artifactHash),brokerRack),settings),storageRole);
         request.put("contextHash", fingerprint);
         request.put("expiresAt", started.plusSeconds(policy.getTtlSeconds()).toString());
         request.put("contextStartedAt", started.toString());
@@ -254,6 +263,9 @@ public class AddNodeReadinessService {
                     if (!"SUCCESS".equals(task.getStatus()) || !"add-node/v1".equals(result.path("schemaVersion").asText())
                             || !host.getId().equals(result.path("hostId").asText()) || !parameters.get("readiness_context").equals(result.path("contextHash").asText()))
                         throw new IllegalStateException("Unmatched inspection contract");
+                    String storageRole = mapper.readTree(parameters.get("readiness_request")).path("storageRole").asText("");
+                    if (!storageRole.equals(result.path("storageRole").asText("")))
+                        throw new IllegalStateException("Unmatched storage role in inspection evidence");
                     var seen = new HashSet<String>();
                     for (JsonNode row : result.path("checks")) {
                         Check check = mapper.treeToValue(row, Check.class);
@@ -277,7 +289,7 @@ public class AddNodeReadinessService {
             boolean stale = false;
             if (validateCurrent) {
                 var originalRequest=mapper.readTree(parameters.get("readiness_request"));
-                stale = !parameters.get("readiness_context").equals(settingsFingerprint(rackFingerprint(fingerprint(cluster, host, parameters.get("readiness_artifact_id"), parameters.get("readiness_artifact_checksum")),originalRequest.path("brokerRack").asText("")),originalRequest.hasNonNull("deploymentSettings")?mapper.treeToValue(originalRequest.get("deploymentSettings"),AddNodeDeploymentSettings.class):null))
+                stale = !parameters.get("readiness_context").equals(storageFingerprint(settingsFingerprint(rackFingerprint(fingerprint(cluster, host, parameters.get("readiness_artifact_id"), parameters.get("readiness_artifact_checksum")),originalRequest.path("brokerRack").asText("")),originalRequest.hasNonNull("deploymentSettings")?mapper.treeToValue(originalRequest.get("deploymentSettings"),AddNodeDeploymentSettings.class):null),originalRequest.path("storageRole").asText("")))
                         || !unassigned(host) || !mutable(cluster.getId(),ownerJob) || !hostStatus.isOnline(host);
                 if (!pending && !parameters.get("readiness_artifact_id").isBlank()) {
                     try {
@@ -339,6 +351,7 @@ public class AddNodeReadinessService {
         catch (Exception e) { throw new IllegalStateException("Cannot fingerprint readiness context.", e); }
     }
     private String settingsFingerprint(String base,AddNodeDeploymentSettings settings){return settings==null?base:BrokerAdditionLedger.hash(base+":"+json(settings));}
+    private String storageFingerprint(String base,String storageRole){return storageRole.isEmpty()?base:BrokerAdditionLedger.hash(base+":"+storageRole);}
     public AddNodeDeploymentSettings deploymentSettings(UUID clusterId){
         var cluster=requireCluster(clusterId);var config=config(cluster);
         String base=first(text(config,"install_base_path","kafka_install_base_dir","kafka_install_dir"),cluster.getInstallDirectory(),"/opt/tantor");
