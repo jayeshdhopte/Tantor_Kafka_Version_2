@@ -101,7 +101,7 @@ class JavaUpgradeJobHandlerTest {
             task.setId(taskId);
             return task;
         });
-        when(awaiter.await(taskId)).thenThrow(new IllegalStateException("Kafka verification failed"));
+        when(awaiter.awaitJavaUpgrade(taskId)).thenThrow(new IllegalStateException("Kafka verification failed"));
 
         assertThat(handler.schedule(clusterId, artifactId, List.of("broker-1", "broker-2"), version)).isEqualTo(jobId);
         Job job = new Job();
@@ -130,7 +130,7 @@ class JavaUpgradeJobHandlerTest {
         when(externalJava.enqueue(clusterId,target,artifact,"21.0.13")).thenReturn(taskId);
         when(jobs.createJob(any(),anyList())).thenAnswer(call->{Job j=call.getArgument(0);j.setId(jobId);List<JobStep> steps=call.getArgument(1);steps.forEach(s->s.setId(UUID.randomUUID()));when(jobs.getSteps(jobId)).thenReturn(steps);return j;});
         assertThat(handler.schedule(clusterId,artifact,List.of(target),"21.0.13")).isEqualTo(jobId);
-        when(awaiter.await(taskId)).thenThrow(new IllegalStateException("External JVM verification failed"));
+        when(awaiter.awaitJavaUpgrade(taskId)).thenThrow(new IllegalStateException("External JVM verification failed"));
         Job job=new Job();job.setId(jobId);
         assertThatThrownBy(()->handler.execute(job)).hasMessage("External JVM verification failed");
         verify(externalJava).validateTargets(clusterId,List.of(target));
@@ -143,7 +143,7 @@ class JavaUpgradeJobHandlerTest {
         host.setId(hostId);
         host.setHostIp("192.0.2.191");
         host.setClusterId(cluster.getId());
-        host.setAgentVersion("addnode.9.java-upgrade.1.java-separate.1");
+        host.setAgentVersion("addnode.9.java-upgrade.1.java-system.1.java-separate.1");
         when(hosts.findById(hostId)).thenReturn(Optional.of(host));
         when(hostStatus.agentConnectivityStatus(host)).thenReturn("ONLINE");
 

@@ -54,6 +54,10 @@ func captureRuntimeOverrides(services []ServiceTarget) ([]runtimeOverride, error
 }
 
 func writeRuntimeFile(ctx context.Context, run func(context.Context, string, ...string) (string, error), path string, data []byte) error {
+	return writeJavaFile(ctx, run, path, data, "0644")
+}
+
+func writeJavaFile(ctx context.Context, run func(context.Context, string, ...string) (string, error), path string, data []byte, mode string) error {
 	temp, err := os.CreateTemp("", "tantor-java-runtime-*")
 	if err != nil {
 		return err
@@ -69,7 +73,7 @@ func writeRuntimeFile(ctx context.Context, run func(context.Context, string, ...
 	if _, err = run(ctx, "mkdir", "-p", "--", filepath.Dir(path)); err != nil {
 		return err
 	}
-	_, err = run(ctx, "install", "-m", "0644", "--", temp.Name(), path)
+	_, err = run(ctx, "install", "-m", mode, "--", temp.Name(), path)
 	return err
 }
 

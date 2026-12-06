@@ -21,11 +21,15 @@ class ExternalJavaUpgradeServiceTest {
  final String target="external:"+UUID.randomUUID();
  ExternalClusterNode node() {
   var n=new ExternalClusterNode();n.setClusterId(clusterId);n.setAgentId("agent-1");n.setHost("external.test");n.setNodeId(7);n.setSystemdService("custom-broker.service");n.setConfigFile("/opt/kafka/config/broker.properties");
-  when(management.node(target)).thenReturn(n);when(management.agentVersion(target)).thenReturn("3.4.0-an.5.java-upgrade.1");when(nodes.findByAgentId("agent-1")).thenReturn(List.of(n));return n;
+  when(management.node(target)).thenReturn(n);when(management.agentVersion(target)).thenReturn("3.4.0-an.5.java-upgrade.1.java-system.1");when(nodes.findByAgentId("agent-1")).thenReturn(List.of(n));return n;
  }
  @Test void refusesLegacyAgentBeforeAnyTaskIsEnqueued() {
   node();when(management.agentVersion(target)).thenReturn("3.4.0-an.5");
-  assertThatThrownBy(()->service.requireTarget(clusterId,target,true)).hasMessageContaining("Java-upgrade capable");verifyNoInteractions(jdbc);
+  assertThatThrownBy(()->service.requireTarget(clusterId,target,true)).hasMessageContaining(".java-system.1");verifyNoInteractions(jdbc);
+ }
+ @Test void refusesOldServiceOnlyUpgradeAgent() {
+  node();when(management.agentVersion(target)).thenReturn("3.4.0.java-upgrade.1.java-separate.1");
+  assertThatThrownBy(()->service.requireTarget(clusterId,target,true)).hasMessageContaining(".java-system.1");verifyNoInteractions(jdbc);
  }
  @Test void refusesSharedKafkaHost() {
   var n=node();when(nodes.findByAgentId("agent-1")).thenReturn(List.of(n,n));
@@ -39,7 +43,7 @@ class ExternalJavaUpgradeServiceTest {
   var controller=new ExternalClusterNode();controller.setId(UUID.randomUUID());controller.setClusterId(clusterId);controller.setAgentId("agent-1");controller.setHost(broker.getHost());controller.setIsController(true);controller.setIsBroker(false);controller.setSystemdService("controller.service");controller.setConfigFile("/opt/kafka/config/controller.properties");
   when(nodes.findByAgentId("agent-1")).thenReturn(List.of(broker,controller));
   assertThatThrownBy(()->service.requireTarget(clusterId,target,true)).hasMessageContaining("separate-service Java upgrade agent");
-  when(management.agentVersion(target)).thenReturn("3.4.0.java-upgrade.1.java-separate.1");
+  when(management.agentVersion(target)).thenReturn("3.4.0.java-upgrade.1.java-system.1.java-separate.1");
   assertThat(service.requireTarget(clusterId,target,true)).isSameAs(broker);
   verify(management).require("external:"+controller.getId(),true,true);
   controller.setClusterId(UUID.randomUUID());

@@ -29,6 +29,14 @@ public class AgentTaskAwaiter {
     }
 
     public Task await(UUID taskId, long limitSeconds) {
+        return await(taskId, limitSeconds, false);
+    }
+
+    public Task awaitJavaUpgrade(UUID taskId) {
+        return await(taskId, timeoutSeconds, true);
+    }
+
+    private Task await(UUID taskId, long limitSeconds, boolean includeExecutionLog) {
         Instant deadline = Instant.now().plus(Duration.ofSeconds(limitSeconds));
         while (Instant.now().isBefore(deadline)) {
             // A request-scoped JPA persistence context can retain the task's original
@@ -51,6 +59,10 @@ public class AgentTaskAwaiter {
                 String reason = task.getErrorMsg() == null || task.getErrorMsg().isBlank()
                         ? task.getLogOutput()
                         : task.getErrorMsg();
+                if (includeExecutionLog && task.getLogOutput() != null && !task.getLogOutput().isBlank()
+                        && !task.getLogOutput().equals(reason)) {
+                    reason += "\nJava upgrade execution log:\n" + task.getLogOutput();
+                }
                 throw new RuntimeException("Agent task " + taskId + " failed: " + reason);
             }
             try {
