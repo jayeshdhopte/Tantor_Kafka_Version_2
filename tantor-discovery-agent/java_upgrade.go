@@ -20,7 +20,7 @@ import (
 )
 
 func validateJavaMode(cfg RuntimeConfig) error {
-	if !cfg.EnableTasks || cfg.AuthType != "bearer" || !cfg.AllowConfigWrite || os.Geteuid() != 0 {
+	if !cfg.EnableTasks || (cfg.AuthType != "bearer" && cfg.AuthType != "oauth2") || !cfg.AllowConfigWrite || os.Geteuid() != 0 {
 		return fmt.Errorf("Java tasks require root, bearer authentication, tasks and configuration-write permission")
 	}
 	return nil
@@ -215,7 +215,9 @@ func executeExternalJavaStage(ctx context.Context, client *APIClient, cfg Runtim
 	if err != nil {
 		return fail(err)
 	}
-	client.applyAuth(request)
+	if err := client.applyAuth(request); err != nil {
+		return fail(err)
+	}
 	download := *client.http
 	download.Timeout = 10 * time.Minute
 	download.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

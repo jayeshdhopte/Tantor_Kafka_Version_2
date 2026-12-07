@@ -13,6 +13,7 @@ import (
 	"io.translab/tantor-agent/internal/config"
 	"io.translab/tantor-agent/internal/deploy"
 	"io.translab/tantor-agent/pkg/api"
+	"io.translab/tantor-agent/pkg/javaupgrade"
 )
 
 const maxCachedResults = 1024
@@ -162,6 +163,13 @@ func (e *Engine) executeTask(ctx context.Context, t api.Task) {
 		slog.Error("Failed to report RUNNING status", "taskId", t.TaskID, "err", err)
 	}
 
+	if t.Command == "JAVA_UPGRADE" {
+		ctx = javaupgrade.WithProgress(ctx, func(output string) {
+			if err := e.client.ReportTaskResult(&api.TaskResult{TaskID: t.TaskID, HostID: e.cfg.Agent.HostID, Status: "RUNNING", ClaimToken: t.ClaimToken, LogOutput: output}); err != nil {
+				slog.Warn("Java progress report unavailable; final result will retain logs", "taskId", t.TaskID)
+			}
+		})
+	}
 	result, err := e.deployEngine.Execute(ctx, &t)
 	if err != nil {
 		slog.Error("Task execution failed with system error", "taskId", t.TaskID, "err", err)

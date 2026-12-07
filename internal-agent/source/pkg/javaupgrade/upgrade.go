@@ -47,7 +47,9 @@ func RunDiscoveredService(ctx context.Context, executor Executor, task *api.Task
 	return run(ctx, executor, task, log, unit)
 }
 
-func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Builder, discoveredUnit string) (err error) {
+func run(ctx context.Context, executor Executor, task *api.Task, output *strings.Builder, discoveredUnit string) (err error) {
+	log, finishProgress := wrapProgress(ctx, output)
+	defer finishProgress()
 	if runtime.GOOS != "linux" {
 		return fmt.Errorf("Java upgrade requires Linux")
 	}
@@ -139,9 +141,6 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	if err != nil {
 		return err
 	}
-	if e := rejectUnrelatedJava(processes, allowedPIDs); e != nil {
-		return fmt.Errorf("system Java upgrade blocked before changes: %w; review shared-host Java dependencies; no Kafka-only fallback is permitted", e)
-	}
 	active := len(activeUnits) > 0
 	if !active {
 		return fmt.Errorf("system Java upgrade requires a running selected Kafka service so its target JVM and health can be verified; no changes made")
@@ -202,6 +201,9 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	home, err := discoverJavaHome(previousReal, installationProfile)
 	if err != nil {
 		return err
+	}
+	if e := rejectSharedJava(ctx, run, processes, allowedPIDs, home, previousReal); e != nil {
+		return fmt.Errorf("system Java upgrade blocked before changes: %w; no Kafka-only fallback is permitted", e)
 	}
 	if strings.Contains(previous, "/alternatives/") && previousReal != filepath.Join(home, "bin", "java") {
 		return fmt.Errorf("alternatives-managed system Java differs from configured JAVA_HOME; review alternatives selection before upgrade")
@@ -459,7 +461,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	if err != nil {
 		return err
 	}
-	if err = rejectUnrelatedJava(processes, map[string]bool{}); err != nil {
+	if err = rejectSharedJava(ctx, run, processes, map[string]bool{}, home, previousReal); err != nil {
 		return err
 	}
 	current, err := run(ctx, "readlink", "--", javaLink)

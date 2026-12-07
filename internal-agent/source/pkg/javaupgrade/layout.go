@@ -203,7 +203,10 @@ func rewriteServiceJava(data, home string) (string, error) {
 			return "", fmt.Errorf("explicit Java ExecStart requires review before upgrade")
 		}
 		if strings.HasPrefix(trimmed, "Environment=") {
-			lines[i] = env.ReplaceAllStringFunc(line, func(s string) string { return strings.SplitN(s, "=", 2)[0] + "=" + home })
+			// Match assignments within the directive's value so an unquoted
+			// first JAVA_HOME is recognized without rewriting unrelated variables.
+			prefix, value, _ := strings.Cut(line, "=")
+			lines[i] = prefix + "=" + env.ReplaceAllStringFunc(value, func(s string) string { return strings.SplitN(s, "=", 2)[0] + "=" + home })
 		}
 	}
 	return strings.Join(lines, "\n"), nil

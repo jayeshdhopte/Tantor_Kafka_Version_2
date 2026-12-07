@@ -71,6 +71,11 @@ public class ExternalKafkaManagement {
   int updated=jdbc.update("update kf_external_kafka_tasks set status=?,message=? where id=? and agent_id=? and claim_token=? and status='IN_PROGRESS' and deadline>now()",result.get("status"),message,id,agent,result.get("claimToken"));
   if(updated==0)throw new IllegalStateException("Unknown, expired or already completed task claim");
  }
+ @Transactional public void progress(String agent,UUID id,Map<String,String> result){
+  String message=Objects.toString(result.get("message"),"");if(message.length()>131072)message=message.substring(0,131072);
+  int updated=jdbc.update("update kf_external_kafka_tasks set message=? where id=? and agent_id=? and claim_token=? and command='JAVA_UPGRADE' and status='IN_PROGRESS' and deadline>now()",message,id,agent,result.get("claimToken"));
+  if(updated==0)throw new IllegalStateException("Unknown, expired or completed Java task claim");
+ }
  public Map<String,Object> diskMetrics(String target){try{var n=node(target);return n.getDiskTotalGb()!=null && n.getDiskTotalGb()>0 && n.getDiskUsedGb()!=null?Map.of("totalGb",n.getDiskTotalGb(),"usedGb",n.getDiskUsedGb()):Map.of();}catch(RuntimeException e){return Map.of();}}
  public void inspectHosts(Set<String> targets,Map<String,String> failures,double diskLimit,long heartbeat){
   for(String target:targets){try{var n=node(target);var a=agents.findById(n.getAgentId()).orElseThrow();if(!"ONLINE".equalsIgnoreCase(a.getStatus())||a.getLastHeartbeat()==null||a.getLastHeartbeat().isBefore(OffsetDateTime.now().minusSeconds(heartbeat)))throw new IllegalStateException("Discovery heartbeat stale");if(n.getDiskTotalGb()!=null&&n.getDiskUsedGb()!=null&&n.getDiskTotalGb()>0&&100.0*n.getDiskUsedGb()/n.getDiskTotalGb()>=diskLimit)failures.put("disk:"+target,"Disk pressure on "+n.getHost());}catch(RuntimeException e){failures.put("agent:"+target,e.getMessage());}}

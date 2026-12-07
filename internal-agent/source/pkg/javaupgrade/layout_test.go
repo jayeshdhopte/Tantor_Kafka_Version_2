@@ -34,6 +34,15 @@ func TestCustomServiceJavaFailsBeforeMutation(t *testing.T) {
 	}
 }
 
+func TestRewriteUnquotedServiceJava(t *testing.T) {
+	input := "[Service]\nEnvironment=JAVA_HOME=/old/jdk JRE_HOME=/old/jre OTHER_JAVA_HOME=/keep\n  Environment=JAVA_HOME=/old/jdk\nEnvironment=KAFKA_OPTS=-DJAVA_HOME=/keep\n# Environment=JAVA_HOME=/comment\n[Install]\nEnvironment=JAVA_HOME=/keep\n"
+	want := "[Service]\nEnvironment=JAVA_HOME=/target/jdk JRE_HOME=/target/jdk OTHER_JAVA_HOME=/keep\n  Environment=JAVA_HOME=/target/jdk\nEnvironment=KAFKA_OPTS=-DJAVA_HOME=/keep\n# Environment=JAVA_HOME=/comment\n[Install]\nEnvironment=JAVA_HOME=/keep\n"
+	got, err := rewriteServiceJava(input, "/target/jdk")
+	if err != nil || got != want {
+		t.Fatalf("unquoted service environment mismatch: err=%v\ngot: %s\nwant: %s", err, got, want)
+	}
+}
+
 func TestDiscoverJavaHomePreservesExistingSymlinkTarget(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "jdk-current")
 	if e := os.MkdirAll(filepath.Join(home, "bin"), 0755); e != nil {

@@ -4,9 +4,34 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+func TestSharedJavaDependencyClassification(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux executable paths")
+	}
+	for _, tc := range []struct {
+		name, binary string
+		failed       bool
+	}{
+		{"bundled Elasticsearch", "/usr/share/elasticsearch/jdk/bin/java", false},
+		{"shared installation", "/srv/java/current/bin/java", true},
+		{"current system runtime", "/srv/java/old/bin/java", true},
+		{"unresolved process", "", true},
+		{"deleted executable", "/private/jdk/bin/java (deleted)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(context.Context, string, ...string) (string, error) { return tc.binary, nil }
+			err := rejectSharedJava(context.Background(), run, "101 java\n1734 java", map[string]bool{"101": true}, "/srv/java/current", "/srv/java/old/bin/java")
+			if (err != nil) != tc.failed {
+				t.Fatalf("unexpected classification: %v", err)
+			}
+		})
+	}
+}
 
 type failingControllerProbe struct{ *separateExecutor }
 

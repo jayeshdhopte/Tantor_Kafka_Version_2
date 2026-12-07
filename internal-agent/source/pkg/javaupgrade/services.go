@@ -20,6 +20,30 @@ func rejectUnrelatedJava(processes string, allowedPIDs map[string]bool) error {
 	return nil
 }
 
+// A private, independent JVM (for example Elasticsearch's bundled JDK) is
+// unaffected by replacing the selected installation. Unknown/shared runtimes
+// remain blocked; never stop or rewrite another application's Java installation.
+func rejectSharedJava(ctx context.Context, run func(context.Context, string, ...string) (string, error), processes string, allowedPIDs map[string]bool, home, systemBinary string) error {
+	for _, line := range strings.Split(processes, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[1] != "java" || allowedPIDs[fields[0]] {
+			continue
+		}
+		if !regexp.MustCompile(`^[1-9][0-9]*$`).MatchString(fields[0]) {
+			return fmt.Errorf("cannot identify unrelated Java process")
+		}
+		binary, err := run(ctx, "readlink", "-f", "--", "/proc/"+fields[0]+"/exe")
+		binary = strings.TrimSpace(binary)
+		if err != nil || !filepath.IsAbs(binary) || filepath.Base(binary) != "java" || strings.Contains(binary, " (deleted)") {
+			return fmt.Errorf("cannot verify Java dependency for PID %s; no upgrade permitted", fields[0])
+		}
+		if binary == systemBinary || binary == filepath.Join(home, "bin", "java") || strings.HasPrefix(binary, home+string(filepath.Separator)) {
+			return fmt.Errorf("another Java process shares the upgraded runtime (PID %s, executable %s)", fields[0], binary)
+		}
+	}
+	return nil
+}
+
 // Callers pass only services that were running before the upgrade. Inactive
 // services must never be started as a side effect of upgrade or recovery.
 func transitionServices(ctx context.Context, run func(context.Context, string, ...string) (string, error), services []ServiceTarget, action string) error {

@@ -79,9 +79,12 @@ public class JavaUpgradeJobHandler implements JobHandler {
                     jobs.attachAgentTask(step.getId(), id);
                     return id;
                 });
-                Task result = taskAwaiter.awaitJavaUpgrade(Objects.requireNonNull(taskId));
+                jobs.appendLog(job.getId(), step.getName() + ": awaiting agent execution and system/Kafka Java validation.");
+                Task result = taskAwaiter.awaitJavaUpgrade(Objects.requireNonNull(taskId),
+                        output -> jobs.appendLog(job.getId(), step.getName() + ":\n" + output));
                 jobs.completeStep(step.getId(), result.getLogOutput());
             } catch (RuntimeException ex) {
+                jobs.appendLog(job.getId(), step.getName() + " failed: " + ex.getMessage());
                 jobs.failStep(step.getId(), ex.getMessage());
                 throw ex;
             }
