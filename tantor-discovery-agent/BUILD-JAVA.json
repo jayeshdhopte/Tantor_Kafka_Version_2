@@ -1,16 +1,16 @@
 {
-  "version": "3.4.0-dataservices.2-configchange.10-backupintegrity.1-rollingrestart.4.java-upgrade.1-cleanup.1-plugins.2-schema.1-an.5",
-  "source_commit": "5e99397d44fdca1d248ca5d2608e2c5ad9fb35f2",
-  "source_tree_sha256": "a96e6c3a0f7317df2449425f28a91f718a32459d55aa60c318fb386d6ad9e327",
+  "version": "3.4.0-dataservices.2-configchange.10-backupintegrity.1-rollingrestart.4.java-upgrade.1.java-separate.1.java-system.1.java-progress.1.java-shared.1.java-crossrollback.1.oauth.1-cleanup.1-plugins.2-schema.1.stage.1.ports.1.dp.1-an.5.readiness.1",
+  "source_commit": "ce318ea98cb97cbcd35b376f86a10e6d03413a17",
+  "source_tree_sha256": "92b5c335848421a79e218effdd95ff7d2a18b13eff853bd72b4da3b1162aca19",
   "source_tree_hash_format": "SHA256 of sorted repository path + NUL + committed file bytes + NUL",
-  "build_identity": "5e99397d44fdca1d248ca5d2608e2c5ad9fb35f2",
+  "build_identity": "ce318ea98cb97cbcd35b376f86a10e6d03413a17",
   "deployment_status": "HELD_NOT_INSTALLED",
-  "built_utc": "2026-11-19T11:23:26.907854+00:00",
+  "built_utc": "2026-12-09T10:47:00+00:00",
   "verification": "JAVA_UPGRADE_VERIFICATION.md",
   "checksums": {
-    "tantor-discovery-agent-linux-amd64": "121335ac2494298aad99b23c347cb587c6d8ce8aa18547167124fbad1e3bc129",
-    "tantor-discovery-agent-linux-arm64": "d549a9a215066f3f68907489e71ac249285e2510befcf353d201f44950e20dd9",
-    "source-java-upgrade.1-merged-5e99397d.tar.gz": "d77daad62a7b5f4674386dcdaf1d51b46930e020080e488205dba991c98fb9b0"
+    "tantor-discovery-agent-linux-amd64": "34fa45d6db9531f7dd89feaa7c46727f7fef96ab47be020549c9a82086c313cb",
+    "tantor-discovery-agent-linux-arm64": "8cd0ce09185f535be6c6dd262bfc40a30fe574937d069e63800bc55399049656",
+    "source-readiness.1-ce318ea9.tar.gz": "9abd8d71baf2281f49a848fcd25ef23fb5d25ec8b8d948bf8452358b7ba7a841"
   },
   "built_from_bundled_source": false
 }
