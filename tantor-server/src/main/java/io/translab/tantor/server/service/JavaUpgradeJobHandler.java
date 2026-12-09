@@ -27,6 +27,8 @@ public class JavaUpgradeJobHandler implements JobHandler {
     private final TransactionTemplate transaction;
     private final AgentTaskAwaiter taskAwaiter;
     private final ExternalJavaUpgradeService externalJava;
+    private final JavaUpgradeRollingPolicy rollingPolicy;
+    private final JavaUpgradeRecoveryService recovery;
 
     private record StepRequest(UUID clusterId, UUID artifactId, String hostId, String version, String kafkaVersion) {}
 
@@ -39,6 +41,7 @@ public class JavaUpgradeJobHandler implements JobHandler {
         jobs.assertClusterMutable(clusterId);
         Cluster cluster = cluster(clusterId);
         if (externalJava.external(clusterId)) externalJava.validateTargets(clusterId, hostIds);
+        if(new LinkedHashSet<>(hostIds).size()>1)recovery.requireCapabilities(clusterId,new ArrayList<>(new LinkedHashSet<>(hostIds)));
         var steps = new ArrayList<JobStep>();
         for (String hostId : new LinkedHashSet<>(hostIds)) {
             var input = new StepRequest(clusterId, artifactId, hostId, version, cluster.getKafkaVersion());
@@ -64,17 +67,52 @@ public class JavaUpgradeJobHandler implements JobHandler {
 
     @Override
     public void execute(Job job) {
-        for (JobStep step : jobs.getSteps(job.getId())) {
-            if (step.getStatus() == JobStepStatus.SUCCESS) continue;
+        var allSteps = new ArrayList<>(jobs.getSteps(job.getId()));
+        if (recovery.recovering(job)) {
+            StepRequest input=read(allSteps.getFirst().getPayload(),StepRequest.class);
+            recovery.compensate(job,input.clusterId(),allSteps,new IllegalStateException("Resuming checkpointed Java recovery"));
+            throw new IllegalStateException("Java recovery did not terminate");
+        }
+        var pending = new ArrayList<>(allSteps.stream().filter(s -> s.getStatus() != JobStepStatus.SUCCESS).toList());
+        if (pending.isEmpty()) return;
+        StepRequest first = read(pending.getFirst().getPayload(), StepRequest.class);
+        if(allSteps.stream().anyMatch(s -> !first.clusterId().equals(read(s.getPayload(),StepRequest.class).clusterId())))
+            throw new IllegalStateException("Java upgrade steps must belong to one cluster.");
+        if(allSteps.stream().anyMatch(s -> !Objects.equals(s.getTargetId(),read(s.getPayload(),StepRequest.class).hostId())))
+            throw new IllegalStateException("Java upgrade step target differs from its recorded host.");
+        var selectedHosts = allSteps.stream().map(s -> read(s.getPayload(),StepRequest.class).hostId()).distinct().toList();
+        if(selectedHosts.size()>1)recovery.requireCapabilities(first.clusterId(),selectedHosts);
+        JavaUpgradeRollingPolicy.Plan rolling = null;
+        try {
+        while (!pending.isEmpty()) {
+            // Resume an already dispatched task before considering another host.
+            var inFlight = pending.stream().filter(s -> s.getAgentTaskId()!=null).toList();
+            if(inFlight.size()>1)throw new IllegalStateException("Multiple unfinished Java tasks require recovery review.");
+            JobStep step;
+            if (!inFlight.isEmpty()) step = inFlight.getFirst();
+            else if (selectedHosts.size()>1) {
+                if (rolling==null) {
+                    rolling=rollingPolicy.begin(first.clusterId(),selectedHosts);
+                    jobs.checkpointJavaPlan(job.getId(),rolling);
+                }
+                step=rollingPolicy.next(rolling,pending);
+                jobs.appendLog(job.getId(),"Live quorum verified; selecting "+step.getTargetId()+" with controller leader hosts deferred behind pending followers.");
+            } else step=pending.getFirst();
             try {
                 UUID taskId = transaction.execute(status -> {
                     if (step.getExternalKafkaTaskId() != null) return step.getExternalKafkaTaskId();
                     if (step.getAgentTaskId() != null) return step.getAgentTaskId();
                     Task task = prepareTask(read(step.getPayload(), StepRequest.class));
+                    if(selectedHosts.size()>1) {
+                        var parameters=(com.fasterxml.jackson.databind.node.ObjectNode)read(task.getParameters(),JsonNode.class);
+                        parameters.put("cross_host_rollback","true");task.setParameters(write(parameters));
+                    }
                     jobs.startStep(step.getId());
                     StepRequest input = read(step.getPayload(), StepRequest.class);
                     UUID id = externalJava.external(input.clusterId())
-                            ? externalJava.enqueue(input.clusterId(), input.hostId(), input.artifactId(), input.version())
+                            ? selectedHosts.size()>1
+                                ? externalJava.enqueue(input.clusterId(), input.hostId(), input.artifactId(), input.version(),true)
+                                : externalJava.enqueue(input.clusterId(), input.hostId(), input.artifactId(), input.version())
                             : tasks.saveAndFlush(task).getId();
                     jobs.attachAgentTask(step.getId(), id);
                     return id;
@@ -82,12 +120,26 @@ public class JavaUpgradeJobHandler implements JobHandler {
                 jobs.appendLog(job.getId(), step.getName() + ": awaiting agent execution and system/Kafka Java validation.");
                 Task result = taskAwaiter.awaitJavaUpgrade(Objects.requireNonNull(taskId),
                         output -> jobs.appendLog(job.getId(), step.getName() + ":\n" + output));
+                if (selectedHosts.size()>1) {
+                    if (rolling==null) {
+                        rolling=rollingPolicy.begin(first.clusterId(),selectedHosts);
+                        jobs.checkpointJavaPlan(job.getId(),rolling);
+                    }
+                    jobs.appendLog(job.getId(),step.getName()+": verifying controller voter membership and catch-up before the next host.");
+                    rollingPolicy.awaitRecovery(rolling);
+                    jobs.appendLog(job.getId(),step.getName()+": controller quorum recovery verified.");
+                }
                 jobs.completeStep(step.getId(), result.getLogOutput());
+                pending.remove(step);
             } catch (RuntimeException ex) {
                 jobs.appendLog(job.getId(), step.getName() + " failed: " + ex.getMessage());
                 jobs.failStep(step.getId(), ex.getMessage());
                 throw ex;
             }
+        }
+        } catch(RuntimeException failure) {
+            if(selectedHosts.size()>1)recovery.compensate(job,first.clusterId(),jobs.getSteps(job.getId()),failure);
+            throw failure;
         }
     }
 

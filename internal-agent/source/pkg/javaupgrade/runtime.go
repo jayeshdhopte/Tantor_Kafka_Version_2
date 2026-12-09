@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"strings"
 	"time"
 )
@@ -17,37 +18,36 @@ type runtimeOverride struct {
 	existed     bool
 	envOriginal []byte
 	envExisted  bool
+	metadata    *javaFileMetadata
+	envMetadata *javaFileMetadata
 }
 
-// Use a dedicated, late EnvironmentFile so the selected Kafka services do not
-// remain pinned to their previous JAVA_HOME. Never edit the original unit.
-func captureRuntimeOverrides(services []ServiceTarget) ([]runtimeOverride, error) {
+// Capture only legacy Tantor-generated overrides for removal and rollback.
+// Current upgrades update supported existing service assignments in place.
+func captureRuntimeOverrides(services []ServiceTarget, runners ...javaRunner) ([]runtimeOverride, error) {
+	var run javaRunner
+	if len(runners) > 0 {
+		run = runners[0]
+	}
+	return captureRuntimeOverridesContext(context.Background(), run, services)
+}
+
+func captureRuntimeOverridesContext(ctx context.Context, run javaRunner, services []ServiceTarget) ([]runtimeOverride, error) {
 	var saved []runtimeOverride
 	for _, s := range services {
 		p := filepath.Join("/etc/systemd/system", s.Name+".d", "zzzz-tantor-java-upgrade.conf")
-		info, err := os.Lstat(p)
 		entry := runtimeOverride{path: p}
-		if err == nil {
-			if !info.Mode().IsRegular() {
-				return nil, fmt.Errorf("runtime override is not a regular file: %s", p)
-			}
-			entry.original, err = os.ReadFile(p)
-			entry.existed = true
-		}
-		if err != nil && !os.IsNotExist(err) {
+		var err error
+		entry.original, entry.metadata, err = captureJavaFile(ctx, run, p)
+		if err != nil {
 			return nil, err
 		}
-		envInfo, envErr := os.Lstat(p + ".env")
-		if envErr == nil {
-			if !envInfo.Mode().IsRegular() {
-				return nil, fmt.Errorf("runtime environment is not a regular file: %s", p+".env")
-			}
-			entry.envOriginal, envErr = os.ReadFile(p + ".env")
-			entry.envExisted = true
+		entry.existed = entry.metadata != nil
+		entry.envOriginal, entry.envMetadata, err = captureJavaFile(ctx, run, p+".env")
+		if err != nil {
+			return nil, err
 		}
-		if envErr != nil && !os.IsNotExist(envErr) {
-			return nil, envErr
-		}
+		entry.envExisted = entry.envMetadata != nil
 		saved = append(saved, entry)
 	}
 	return saved, nil
@@ -58,6 +58,10 @@ func writeRuntimeFile(ctx context.Context, run func(context.Context, string, ...
 }
 
 func writeJavaFile(ctx context.Context, run func(context.Context, string, ...string) (string, error), path string, data []byte, mode string) error {
+	return writeJavaFileWithOwner(ctx, run, path, data, mode, "", "")
+}
+
+func writeJavaFileWithOwner(ctx context.Context, run func(context.Context, string, ...string) (string, error), path string, data []byte, mode, uid, gid string) error {
 	temp, err := os.CreateTemp("", "tantor-java-runtime-*")
 	if err != nil {
 		return err
@@ -73,7 +77,12 @@ func writeJavaFile(ctx context.Context, run func(context.Context, string, ...str
 	if _, err = run(ctx, "mkdir", "-p", "--", filepath.Dir(path)); err != nil {
 		return err
 	}
-	_, err = run(ctx, "install", "-m", mode, "--", temp.Name(), path)
+	args := []string{"-m", mode}
+	if uid != "" {
+		args = append(args, "-o", uid, "-g", gid)
+	}
+	args = append(args, "--", temp.Name(), path)
+	_, err = run(ctx, "install", args...)
 	return err
 }
 
@@ -96,12 +105,13 @@ func restoreRuntimeOverrides(ctx context.Context, run func(context.Context, stri
 	var failures []error
 	for _, entry := range saved {
 		for _, file := range []struct {
-			path    string
-			data    []byte
-			existed bool
-		}{{entry.path, entry.original, entry.existed}, {entry.path + ".env", entry.envOriginal, entry.envExisted}} {
+			path     string
+			data     []byte
+			existed  bool
+			metadata *javaFileMetadata
+		}{{entry.path, entry.original, entry.existed, entry.metadata}, {entry.path + ".env", entry.envOriginal, entry.envExisted, entry.envMetadata}} {
 			if file.existed {
-				if err := writeRuntimeFile(ctx, run, file.path, file.data); err != nil {
+				if err := writeCapturedJavaFile(ctx, run, file.path, file.data, file.metadata); err != nil {
 					failures = append(failures, fmt.Errorf("restore %s: %w", file.path, err))
 				}
 			} else if _, err := run(ctx, "rm", "-f", "--", file.path); err != nil {
@@ -118,12 +128,17 @@ func restoreRuntimeOverrides(ctx context.Context, run func(context.Context, stri
 
 var runtimeProperty = regexp.MustCompile(`(?m)^\s*(java\.(?:version|vendor|runtime\.name)) = ([^\r\n]+)`)
 
-// InstalledRuntime describes the default Java executable that Java Upgrade will replace.
+// InstalledRuntime reports system Java, not a PATH-selected or running Kafka
+// JVM. Linux upgrades manage /usr/bin/java; a pinned agent PATH must not mask it.
 func InstalledRuntime(ctx context.Context, run func(context.Context, string, ...string) (string, string, error)) string {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	stdout, stderr, err := run(ctx, "java", "-XshowSettings:properties", "-version")
+	binary := "java"
+	if goruntime.GOOS == "linux" {
+		binary = "/usr/bin/java"
+	}
+	stdout, stderr, err := run(ctx, binary, "-XshowSettings:properties", "-version")
 	if err != nil {
 		return "Unknown/Not Installed"
 	}

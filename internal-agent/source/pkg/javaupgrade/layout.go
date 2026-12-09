@@ -1,7 +1,6 @@
 package javaupgrade
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -10,22 +9,12 @@ import (
 	"strings"
 )
 
-func verifyConfigurationUnchanged(profile javaProfile, files []serviceJavaFile) error {
-	check := func(path string, original []byte, existed bool) error {
-		data, e := os.ReadFile(path)
-		if !existed && os.IsNotExist(e) {
-			return nil
-		}
-		if e != nil || !existed || !bytes.Equal(data, original) {
-			return fmt.Errorf("configuration changed during Java preparation; retry after review: %s", path)
-		}
-		return nil
-	}
-	if e := check(profile.path, profile.original, profile.existed); e != nil {
+func verifyConfigurationUnchanged(ctx context.Context, run javaRunner, profile javaProfile, files []serviceJavaFile) error {
+	if e := verifyCapturedJavaFile(ctx, run, profile.path, profile.original, profile.metadata); e != nil {
 		return e
 	}
 	for _, f := range files {
-		if e := check(f.path, f.before, true); e != nil {
+		if e := verifyCapturedJavaFile(ctx, run, f.path, f.before, f.metadata); e != nil {
 			return e
 		}
 	}
@@ -58,6 +47,7 @@ func discoverJavaHome(defaultBinary string, profile javaProfile) (string, error)
 type serviceJavaFile struct {
 	path          string
 	before, after []byte
+	metadata      *javaFileMetadata
 }
 
 var serviceUnitRoots = []string{"/etc/systemd/system/", "/usr/lib/systemd/system/", "/lib/systemd/system/"}
@@ -95,9 +85,12 @@ func originalInstallationProfile(ctx context.Context, run func(context.Context, 
 				if !allowed {
 					return profile, fmt.Errorf("cannot inspect original service installation: %s", path)
 				}
-				data, e := os.ReadFile(path)
+				data, metadata, e := captureJavaFile(ctx, run, path)
 				if e != nil {
 					return profile, e
+				}
+				if metadata == nil {
+					return profile, fmt.Errorf("service configuration missing: %s", path)
 				}
 				section := ""
 				for _, line := range strings.Split(string(data), "\n") {
@@ -160,20 +153,19 @@ func planServiceJava(ctx context.Context, run func(context.Context, string, ...s
 				if !allowed {
 					return nil, fmt.Errorf("unsupported service configuration path: %s", path)
 				}
-				info, e := os.Lstat(path)
-				if e != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0644 {
-					return nil, fmt.Errorf("service configuration requires manual review: %s", path)
-				}
-				data, e := os.ReadFile(path)
+				data, metadata, e := captureJavaFile(ctx, run, path)
 				if e != nil {
 					return nil, e
+				}
+				if metadata == nil {
+					return nil, fmt.Errorf("service configuration missing: %s", path)
 				}
 				updated, e := rewriteServiceJava(string(data), home)
 				if e != nil {
 					return nil, fmt.Errorf("%s: %w", path, e)
 				}
 				if updated != string(data) {
-					result = append(result, serviceJavaFile{path, data, []byte(updated)})
+					result = append(result, serviceJavaFile{path, data, []byte(updated), metadata})
 				}
 			}
 		}
@@ -219,7 +211,7 @@ func applyServiceJava(ctx context.Context, run func(context.Context, string, ...
 		if restore {
 			data = file.before
 		}
-		if e := writeRuntimeFile(ctx, run, file.path, data); e != nil {
+		if e := writeCapturedJavaFile(ctx, run, file.path, data, file.metadata); e != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", file.path, e))
 			if !restore {
 				break

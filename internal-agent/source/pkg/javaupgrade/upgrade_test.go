@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io.translab/tantor-agent/pkg/api"
+	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -40,12 +42,62 @@ func TestInstalledRuntime(t *testing.T) {
 		{"OpenJDK Runtime Environment", "Oracle Corporation", "17.0.21 · OpenJDK (Oracle Corporation)"},
 		{"Java(TM) SE Runtime Environment", "Oracle Corporation", "17.0.21 · Oracle JDK"},
 	} {
-		run := func(context.Context, string, ...string) (string, string, error) {
+		run := func(_ context.Context, command string, args ...string) (string, string, error) {
+			wantCommand := "java"
+			if runtime.GOOS == "linux" {
+				wantCommand = "/usr/bin/java"
+			}
+			if command != wantCommand || !reflect.DeepEqual(args, []string{"-XshowSettings:properties", "-version"}) {
+				t.Fatalf("unexpected Java inventory command: %s %v", command, args)
+			}
 			return "", "    java.runtime.name = " + test.name + "\n    java.vendor = " + test.vendor + "\n    java.version = 17.0.21\n", nil
 		}
 		if got := InstalledRuntime(context.Background(), run); got != test.want {
 			t.Errorf("InstalledRuntime() = %q, want %q", got, test.want)
 		}
+	}
+}
+
+func TestInstalledRuntimeIgnoresAgentPathJava(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux system Java selection")
+	}
+	calls := 0
+	run := func(ctx context.Context, command string, args ...string) (string, string, error) {
+		calls++
+		if command == "java" {
+			return "java.version = 17.0.21", "", nil
+		}
+		if command != "/usr/bin/java" {
+			t.Fatalf("unexpected command: %s", command)
+		}
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > 5*time.Second {
+			t.Fatal("inventory must have bounded execution")
+		}
+		return "java.version = 21.0.13\njava.runtime.name = OpenJDK Runtime Environment\njava.vendor = Eclipse Adoptium\n", "", nil
+	}
+	if got := InstalledRuntime(context.Background(), run); got != "21.0.13 · OpenJDK (Eclipse Adoptium)" || calls != 1 {
+		t.Fatalf("wrong system inventory: %q calls=%d", got, calls)
+	}
+}
+
+func TestInstalledRuntimeDoesNotFallbackOnSystemJavaFailure(t *testing.T) {
+	for _, failure := range []error{errors.New("system Java missing"), errors.New("permission denied"), context.DeadlineExceeded} {
+		calls := 0
+		run := func(context.Context, string, ...string) (string, string, error) { calls++; return "", "", failure }
+		if got := InstalledRuntime(context.Background(), run); got != "Unknown/Not Installed" || calls != 1 {
+			t.Fatalf("must not invent inventory using PATH fallback: %q calls=%d", got, calls)
+		}
+	}
+}
+
+func TestInstalledRuntimeMissingVersionIsUnknown(t *testing.T) {
+	run := func(context.Context, string, ...string) (string, string, error) {
+		return "java.vendor = Eclipse Adoptium", "", nil
+	}
+	if got := InstalledRuntime(context.Background(), run); got != "Unknown" {
+		t.Fatalf("unexpected missing-version inventory: %q", got)
 	}
 }
 

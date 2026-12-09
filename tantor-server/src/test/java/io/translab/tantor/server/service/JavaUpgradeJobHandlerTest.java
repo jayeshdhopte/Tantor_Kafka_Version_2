@@ -45,6 +45,8 @@ class JavaUpgradeJobHandlerTest {
     private final HostStatusService hostStatus = mock(HostStatusService.class);
     private final AgentTaskAwaiter awaiter = mock(AgentTaskAwaiter.class);
     private final ExternalJavaUpgradeService externalJava = mock(ExternalJavaUpgradeService.class);
+    private final JavaUpgradeRollingPolicy rolling = mock(JavaUpgradeRollingPolicy.class);
+    private final JavaUpgradeRecoveryService recovery = mock(JavaUpgradeRecoveryService.class);
     private final ObjectMapper json = new ObjectMapper();
     private final TransactionTemplate transactions = new TransactionTemplate() {
         @Override
@@ -53,7 +55,7 @@ class JavaUpgradeJobHandlerTest {
         }
     };
     private final JavaUpgradeJobHandler handler = new JavaUpgradeJobHandler(
-            jobs, clusters, hosts, assignments, tasks, parcels, catalog, hostStatus, json, transactions, awaiter, externalJava);
+            jobs, clusters, hosts, assignments, tasks, parcels, catalog, hostStatus, json, transactions, awaiter, externalJava, rolling, recovery);
 
     @ParameterizedTest
     @ValueSource(strings = {"17.0", "17.0.21.1.2", "17.0.21-ea", "17.0.21;id"})
@@ -102,6 +104,7 @@ class JavaUpgradeJobHandlerTest {
             return task;
         });
         when(awaiter.awaitJavaUpgrade(eq(taskId), any())).thenThrow(new IllegalStateException("Kafka verification failed"));
+        when(rolling.next(any(),anyList())).thenAnswer(call -> ((List<JobStep>) call.getArgument(1)).getFirst());
 
         assertThat(handler.schedule(clusterId, artifactId, List.of("broker-1", "broker-2"), version)).isEqualTo(jobId);
         Job job = new Job();
@@ -174,6 +177,47 @@ class JavaUpgradeJobHandlerTest {
         parcel.setParcelDir("/srv/apps/tantor/parcels");
         when(parcels.findFirstByHostIdAndArtifactIdOrderByCreatedAtDescIdDesc(hostId, artifactId)).thenReturn(Optional.of(parcel));
         return service;
+    }
+
+    @Test
+    void quorumRecoveryMustFinishBeforeDispatchingAnotherHost() {
+        UUID clusterId=UUID.randomUUID(),artifact=UUID.randomUUID(),jobId=UUID.randomUUID();
+        String first="external:"+UUID.randomUUID(),second="external:"+UUID.randomUUID();
+        UUID task1=UUID.randomUUID(),task2=UUID.randomUUID();
+        var cluster=new Cluster();cluster.setId(clusterId);cluster.setKafkaVersion("4.1.0");
+        when(externalJava.external(clusterId)).thenReturn(true);when(externalJava.cluster(clusterId)).thenReturn(cluster);
+        for(String host:List.of(first,second))when(externalJava.prepare(clusterId,host,artifact,"21.0.13")).thenReturn(java.util.Map.of());
+        when(externalJava.enqueue(clusterId,first,artifact,"21.0.13",true)).thenReturn(task1);
+        when(externalJava.enqueue(clusterId,second,artifact,"21.0.13",true)).thenReturn(task2);
+        when(jobs.createJob(any(),anyList())).thenAnswer(call->{Job j=call.getArgument(0);j.setId(jobId);List<JobStep> steps=call.getArgument(1);steps.forEach(s->s.setId(UUID.randomUUID()));when(jobs.getSteps(jobId)).thenReturn(steps);return j;});
+        var plan=new JavaUpgradeRollingPolicy.Plan(clusterId,"native",java.util.Map.of(),java.util.Set.of(101,102,103));
+        when(rolling.begin(eq(clusterId),anyList())).thenReturn(plan);
+        when(rolling.next(eq(plan),anyList())).thenAnswer(call->((List<JobStep>)call.getArgument(1)).getFirst());
+        Task success=new Task();success.setLogOutput("Java verified");
+        when(awaiter.awaitJavaUpgrade(any(),any())).thenReturn(success);
+        doThrow(new IllegalStateException("quorum catch-up failed")).when(rolling).awaitRecovery(plan);
+        handler.schedule(clusterId,artifact,List.of(first,second),"21.0.13");
+        Job job=new Job();job.setId(jobId);
+        assertThatThrownBy(()->handler.execute(job)).hasMessage("quorum catch-up failed");
+        var order=inOrder(externalJava,awaiter,rolling,jobs);
+        order.verify(externalJava).enqueue(clusterId,first,artifact,"21.0.13",true);
+        order.verify(awaiter).awaitJavaUpgrade(eq(task1),any());
+        order.verify(rolling).awaitRecovery(plan);
+        verify(externalJava,never()).enqueue(clusterId,second,artifact,"21.0.13",true);
+        verify(jobs,never()).completeStep(any(),any());
+        verify(jobs).failStep(any(),eq("quorum catch-up failed"));
+        verify(recovery).compensate(eq(job),eq(clusterId),anyList(),any(RuntimeException.class));
+    }
+
+    @Test
+    void resumesCheckpointedRecoveryInsteadOfDispatchingAnotherUpgrade() throws Exception {
+        UUID clusterId=UUID.randomUUID();Job job=new Job();job.setId(UUID.randomUUID());
+        JobStep step=new JobStep();step.setStatus(JobStepStatus.SUCCESS);
+        step.setPayload(json.writeValueAsString(java.util.Map.of("clusterId",clusterId,"artifactId",UUID.randomUUID(),"hostId","one","version","21.0.13","kafkaVersion","4.1.0")));
+        when(jobs.getSteps(job.getId())).thenReturn(List.of(step));when(recovery.recovering(job)).thenReturn(true);
+        doThrow(new JavaUpgradeRecoveryException(true,"restored",null)).when(recovery).compensate(eq(job),eq(clusterId),anyList(),any());
+        assertThatThrownBy(()->handler.execute(job)).hasMessage("restored");
+        verifyNoInteractions(tasks,catalog,externalJava,awaiter,rolling);
     }
 
     private java.util.Map<?, ?> readParameters(String value) {

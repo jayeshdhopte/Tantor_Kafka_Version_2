@@ -31,12 +31,29 @@ class ExternalJavaUpgradeServiceTest {
   node();when(management.agentVersion(target)).thenReturn("3.4.0.java-upgrade.1.java-separate.1");
   assertThatThrownBy(()->service.requireTarget(clusterId,target,true)).hasMessageContaining(".java-system.1");verifyNoInteractions(jdbc);
  }
+ @Test void externalRecoveryRequiresNewCapabilityAndRetainsOriginalTaskBinding() {
+  node();var parameters=new LinkedHashMap<String,Object>();parameters.put("operation","ROLLBACK");parameters.put("recovery_task_id",UUID.randomUUID().toString());
+  assertThatThrownBy(()->service.enqueueRecovery(clusterId,target,parameters)).hasMessageContaining(".java-crossrollback.1");
+  verify(management,never()).enqueue(any(),any(),any(),any());
+  when(management.agentVersion(target)).thenReturn("3.4.0.java-upgrade.1.java-system.1.java-crossrollback.1");
+  UUID undo=UUID.randomUUID();when(management.enqueue(clusterId,target,"JAVA_UPGRADE",parameters)).thenReturn(undo);
+  assertThat(service.enqueueRecovery(clusterId,target,parameters)).isEqualTo(undo);
+  verify(management).enqueue(clusterId,target,"JAVA_UPGRADE",parameters);
+ }
  @Test void refusesSharedKafkaHost() {
   var n=node();when(nodes.findByAgentId("agent-1")).thenReturn(List.of(n,n));
   assertThatThrownBy(()->service.requireTarget(clusterId,target,true)).hasMessageContaining("one Kafka process");
  }
  @Test void refusesWrongCluster() {
   node();assertThatThrownBy(()->service.requireTarget(UUID.randomUUID(),target,true)).hasMessageContaining("another cluster");
+ }
+ @Test void rollingOrderFindsControllerOnSelectedBrokerHost() {
+  var broker=node();broker.setIsBroker(true);broker.setIsController(false);
+  var controller=new ExternalClusterNode();controller.setClusterId(clusterId);controller.setAgentId("agent-1");controller.setNodeId(102);controller.setIsController(true);
+  when(nodes.findByAgentId("agent-1")).thenReturn(List.of(broker,controller));
+  assertThat(service.controllerNodeIds(clusterId,target)).containsExactly(102);
+  controller.setNodeId(null);
+  assertThatThrownBy(()->service.controllerNodeIds(clusterId,target)).hasMessageContaining("identity unavailable");
  }
  @Test void acceptsSeparatePairOnlyWithMatchingAgentCapability() {
   var broker=node();broker.setIsBroker(true);broker.setIsController(false);broker.setId(UUID.randomUUID());

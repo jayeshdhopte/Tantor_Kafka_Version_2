@@ -94,6 +94,9 @@ func TestOriginalInstallationFindsPinnedDropIn(t *testing.T) {
 		}
 	}
 	run := func(ctx context.Context, command string, args ...string) (string, error) {
+		if command == "sh" || command == "base64" {
+			return localJavaFileCommand(ctx, command, args...)
+		}
 		if args[1] == "--property=FragmentPath" {
 			return unit, nil
 		}

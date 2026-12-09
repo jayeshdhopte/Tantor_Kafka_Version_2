@@ -107,6 +107,10 @@ public class JobService {
                 throw new ClusterOperationConflictException("Quorum expansion "+operation.getJobId()+" retains this cluster reservation. Reconcile/resume the same operation before another mutation.");
         var active = new java.util.ArrayList<>(jobRepository.findByResourceKeyAndStatusIn(resource,
                 List.of(JobStatus.PENDING, JobStatus.IN_PROGRESS, JobStatus.ROLLBACK_PENDING, JobStatus.ROLLING_BACK)));
+        for (Job recovery : jobRepository.findByResourceKeyAndStatusIn(resource, List.of(JobStatus.ROLLBACK_FAILED))) {
+            if (recovery.getType()==JobType.JAVA_UPGRADE && !Objects.equals(recovery.getId(),excluded))
+                throw new ClusterOperationConflictException("Java rollback requires review for job "+recovery.getId()+". Reconcile the recovery before another cluster mutation.");
+        }
         // Older external service jobs used a separate key; keep them in the same operation lock.
         active.addAll(jobRepository.findByResourceKeyAndStatusIn("external-services:" + clusterId,
                 List.of(JobStatus.PENDING, JobStatus.IN_PROGRESS, JobStatus.ROLLBACK_PENDING, JobStatus.ROLLING_BACK)));
@@ -420,6 +424,57 @@ public class JobService {
     @Transactional
     public void rolledBackStep(UUID stepId, String output) {
         finishStep(stepId, JobStepStatus.ROLLED_BACK, output);
+    }
+
+    /** Java compensation is checkpointed before dispatch; backend recovery must
+     * resume the same tasks, not start another upgrade or restore twice. */
+    @Transactional
+    public void beginJavaRecovery(UUID jobId, String reason) {
+        Job job = jobRepository.findForUpdateById(jobId).orElseThrow();
+        if (job.getType() != JobType.JAVA_UPGRADE || job.getStatus() != JobStatus.IN_PROGRESS)
+            throw new IllegalStateException("Executing Java upgrade ownership is required.");
+        try {
+            var payload = (com.fasterxml.jackson.databind.node.ObjectNode) objectMapper.readTree(job.getPayload());
+            payload.put("javaRecoveryStarted", true);
+            if (!payload.has("javaRecoveryReason")) payload.put("javaRecoveryReason", reason);
+            job.setPayload(objectMapper.writeValueAsString(payload));
+            jobRepository.saveAndFlush(job);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ex) { throw new IllegalStateException("Cannot persist Java recovery", ex); }
+    }
+
+    @Transactional
+    public void checkpointJavaPlan(UUID jobId, JavaUpgradeRollingPolicy.Plan plan) {
+        Job job=jobRepository.findForUpdateById(jobId).orElseThrow();
+        if(job.getType()!=JobType.JAVA_UPGRADE || job.getStatus()!=JobStatus.IN_PROGRESS)
+            throw new IllegalStateException("Executing Java upgrade ownership is required.");
+        try {
+            var payload=(com.fasterxml.jackson.databind.node.ObjectNode)objectMapper.readTree(job.getPayload());
+            var value=objectMapper.valueToTree(plan);
+            if(payload.has("javaRollingPlan") && !payload.get("javaRollingPlan").equals(value))
+                throw new IllegalStateException("Java rolling cluster identity or controller mapping changed since checkpoint.");
+            payload.set("javaRollingPlan",value);
+            job.setPayload(objectMapper.writeValueAsString(payload));jobRepository.saveAndFlush(job);
+        } catch(com.fasterxml.jackson.core.JsonProcessingException ex){throw new IllegalStateException("Cannot persist Java rolling plan",ex);}
+    }
+
+    @Transactional
+    public UUID queueJavaRecovery(UUID jobId, UUID stepId, java.util.function.Supplier<UUID> enqueue) {
+        Job job = jobRepository.findForUpdateById(jobId).orElseThrow();
+        JobStep step = getStep(stepId);
+        if (job.getType() != JobType.JAVA_UPGRADE || job.getStatus() != JobStatus.IN_PROGRESS
+                || !jobId.equals(step.getJob().getId()))
+            throw new IllegalStateException("Executing Java recovery ownership is required.");
+        try {
+            var payload = (com.fasterxml.jackson.databind.node.ObjectNode) objectMapper.readTree(job.getPayload());
+            if (!payload.path("javaRecoveryStarted").asBoolean()) throw new IllegalStateException("Java recovery checkpoint missing.");
+            var queued = payload.withObject("/javaRecoveryTasks");
+            if (queued.has(stepId.toString())) return UUID.fromString(queued.get(stepId.toString()).asText());
+            UUID taskId = enqueue.get();
+            queued.put(stepId.toString(), taskId.toString());
+            job.setPayload(objectMapper.writeValueAsString(payload));
+            jobRepository.saveAndFlush(job);
+            return taskId;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ex) { throw new IllegalStateException("Cannot persist Java recovery task", ex); }
     }
 
     @Transactional

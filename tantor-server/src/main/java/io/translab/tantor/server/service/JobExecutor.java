@@ -78,7 +78,9 @@ public class JobExecutor {
     if (externalFinished(job, attempt)) return;
     log.error("{} failed for job {}", rollback ? "Rollback" : "Execution", job.getId(), error);
     JobStatus status =
-        rollback
+        error instanceof JavaUpgradeRecoveryException recovery
+            ? (recovery.restored() ? JobStatus.FAILED : JobStatus.ROLLBACK_FAILED)
+        : rollback
             ? JobStatus.ROLLBACK_FAILED
             : jobService.hasSuccessfulSteps(job.getId())
                 ? JobStatus.PARTIAL_SUCCESS
