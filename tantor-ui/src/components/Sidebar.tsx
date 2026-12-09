@@ -36,6 +36,7 @@ const navSections: NavSection[] = [
       { icon: LayoutDashboard, label: 'Dashboard', path: '/dashboard' },
       { icon: Package, label: 'Artifacts', path: '/artifacts' },
       { icon: Network, label: 'Cluster', path: '/clusters' },
+      { icon: Users, label: 'Client Explorer', path: '/clients' },
       { icon: Server, label: 'Hosts', path: '/hosts' },
       { icon: LineChart, label: 'Monitoring', path: '/monitoring' },
       { icon: Bell, label: 'Alerts', path: '/alerts' },
@@ -101,7 +102,7 @@ export function Sidebar() {
         key={item.label}
         to={item.path!}
         end={item.path === '/dashboard'}
-        className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}
+        className={({ isActive }) => `nav-item${(isActive || (item.path === '/clients' && ['/producers', '/consumers'].includes(location.pathname))) ? ' active' : ''}`}
       >
         {item.icon && <item.icon size={20} className="nav-item-icon" />}
         {!item.icon && <span className="nav-item-dot" />}

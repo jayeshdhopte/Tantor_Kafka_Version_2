@@ -7,6 +7,8 @@ import { GlobalConfirmDialog } from './components/ConfirmDialog';
 import { usePermissions } from './hooks/usePermissions';
 import './App.css';
 
+const ClientExplorer = React.lazy(() => import('./pages/ClientExplorer').then(m => ({ default: m.ClientExplorer })));
+
 // Lazy load all pages to reduce initial bundle size
 const Dashboard = React.lazy(() => import('./pages/Dashboard').then(m => ({ default: m.Dashboard })));
 const Hosts = React.lazy(() => import('./pages/Hosts').then(m => ({ default: m.Hosts })));
@@ -93,6 +95,9 @@ function App() {
                   <Route path="/login" element={<Navigate to="/dashboard" replace />} />
                   <Route path="/dashboard" element={<Dashboard />} />
                   <Route path="/hosts" element={<Hosts />} />
+                  <Route path="/producers" element={<ClientExplorer />} />
+                  <Route path="/consumers" element={<ClientExplorer />} />
+                  <Route path="/clients" element={<Navigate to="/producers" replace />} />
                   <Route path="/clusters" element={<Clusters />} />
                   <Route path="/cluster-deployment" element={<ClusterDeploymentEntry />} />
                   <Route path="/clusters/:id/add-node" element={<ClusterAddNode />} />
