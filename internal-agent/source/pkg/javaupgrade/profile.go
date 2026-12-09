@@ -3,7 +3,6 @@ package javaupgrade
 import (
 	"context"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 )
@@ -16,23 +15,26 @@ type javaProfile struct {
 	original []byte
 	existed  bool
 	home     string
+	metadata *javaFileMetadata
 }
 
-func captureJavaProfile(path string) (javaProfile, error) {
+func captureJavaProfile(path string, runners ...javaRunner) (javaProfile, error) {
+	var run javaRunner
+	if len(runners) > 0 {
+		run = runners[0]
+	}
+	return captureJavaProfileContext(context.Background(), run, path)
+}
+
+func captureJavaProfileContext(ctx context.Context, run javaRunner, path string) (javaProfile, error) {
 	p := javaProfile{path: path}
-	info, err := os.Lstat(path)
-	if os.IsNotExist(err) {
+	var err error
+	p.original, p.metadata, err = captureJavaFile(ctx, run, path)
+	if err != nil {
+		return p, err
+	}
+	if p.metadata == nil {
 		return p, nil
-	}
-	if err != nil {
-		return p, err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0644 {
-		return p, fmt.Errorf("Java profile requires manual review (expected regular mode 0644 file): %s", path)
-	}
-	p.original, err = os.ReadFile(path)
-	if err != nil {
-		return p, err
 	}
 	p.existed = true
 	home := regexp.MustCompile(`^export JAVA_HOME=(?:/[A-Za-z0-9_./+-]+|"/[A-Za-z0-9_./+-]+")$`)
@@ -70,12 +72,12 @@ func (p javaProfile) apply(ctx context.Context, run func(context.Context, string
 		}
 		data = []byte(strings.Join(lines, "\n"))
 	}
-	return writeRuntimeFile(ctx, run, p.path, data)
+	return writeCapturedJavaFile(ctx, run, p.path, data, p.metadata)
 }
 
 func (p javaProfile) restore(ctx context.Context, run func(context.Context, string, ...string) (string, error)) error {
 	if p.existed {
-		return writeRuntimeFile(ctx, run, p.path, p.original)
+		return writeCapturedJavaFile(ctx, run, p.path, p.original, p.metadata)
 	}
 	_, err := run(ctx, "rm", "-f", "--", p.path)
 	return err

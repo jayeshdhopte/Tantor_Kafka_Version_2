@@ -21,6 +21,32 @@ public class ExternalJavaUpgradeService {
  private final JobService jobs;
 
  public boolean external(UUID id) { return management.external(id); }
+ public void requireCrossHostRecovery(UUID cluster,String target) {
+  requireTarget(cluster,target,true);
+  if(!Objects.toString(management.agentVersion(target),"").contains(".java-crossrollback.1"))
+   throw new IllegalStateException("Multi-host Java upgrade requires the recovery-capable discovery agent (.java-crossrollback.1) on "+target);
+ }
+ public UUID enqueueRecovery(UUID cluster,String target,Map<String,Object> parameters) {
+  requireCrossHostRecovery(cluster,target);
+  return management.enqueue(cluster,target,"JAVA_UPGRADE",parameters);
+ }
+ public UUID enqueue(UUID cluster,String target,UUID artifact,String version,boolean crossHost) {
+  var parameters=new LinkedHashMap<>(prepare(cluster,target,artifact,version));
+  if(crossHost){requireCrossHostRecovery(cluster,target);parameters.put("cross_host_rollback","true");}
+  return management.enqueue(cluster,target,"JAVA_UPGRADE",parameters);
+ }
+ public Set<Integer> controllerNodeIds(UUID cluster,String target) {
+  var node=management.node(target);
+  if(!cluster.equals(node.getClusterId()))throw new IllegalArgumentException("External host belongs to another cluster.");
+  Set<Integer> ids=new HashSet<>();
+  for(var peer:nodes.findByAgentId(node.getAgentId())) {
+   if(!cluster.equals(peer.getClusterId()))throw new IllegalStateException("External agent cluster binding changed.");
+   if(Boolean.TRUE.equals(peer.getIsController())) {
+    if(peer.getNodeId()==null||!ids.add(peer.getNodeId()))throw new IllegalStateException("Controller node identity unavailable or duplicated.");
+   }
+  }
+  return Set.copyOf(ids);
+ }
  public Cluster cluster(UUID id) {
   ExternalCluster c=clusters.findById(id).orElseThrow(()->new IllegalArgumentException("External cluster not found."));
   if("DELETED".equalsIgnoreCase(c.getStatus()) || !"kraft".equalsIgnoreCase(c.getKafkaMode()) || c.getKafkaClusterId()==null || c.getKafkaClusterId().isBlank()) throw new IllegalArgumentException("A discovered KRaft cluster with a verified Kafka identity is required.");

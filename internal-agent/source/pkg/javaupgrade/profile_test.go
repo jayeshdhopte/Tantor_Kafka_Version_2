@@ -27,6 +27,8 @@ func TestJavaProfileUpgradeAndRollback(t *testing.T) {
 		}
 		run := func(_ context.Context, cmd string, args ...string) (string, error) {
 			switch cmd {
+			case "sh", "base64":
+				return localJavaFileCommand(context.Background(), cmd, args...)
 			case "mkdir":
 				return "", os.MkdirAll(args[len(args)-1], 0755)
 			case "install":

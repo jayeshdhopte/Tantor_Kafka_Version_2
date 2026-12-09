@@ -37,6 +37,8 @@ type separateExecutor struct {
 	originalHome, unitDir  string
 	loginMismatch          bool
 	failInstall            bool
+	healthProbes           int
+	alternativesMode       string
 }
 
 func (f *separateExecutor) Run(_ context.Context, cmd string, args ...string) (string, string, error) {
@@ -62,9 +64,11 @@ func (f *separateExecutor) Run(_ context.Context, cmd string, args ...string) (s
 		return "openjdk 21.0.13", "", nil
 	}
 	if strings.HasSuffix(cmd, "kafka-topics.sh") {
+		f.healthProbes++
 		return "", "", nil
 	}
 	if strings.HasSuffix(cmd, "kafka-metadata-quorum.sh") {
+		f.healthProbes++
 		if f.failTargetHealth && f.runtimeTarget != "" {
 			if f.cancelTarget != nil {
 				f.cancelTarget()
@@ -77,6 +81,14 @@ func (f *separateExecutor) Run(_ context.Context, cmd string, args ...string) (s
 }
 func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string) (string, string, error) {
 	switch cmd {
+	case "sh", "base64":
+		out, err := localJavaFileCommand(context.Background(), cmd, args...)
+		return out, "", err
+	case "env":
+		if f.alternativesMode != "" && len(args) == 4 && args[1] == "update-alternatives" && args[2] == "--query" {
+			return "Name: java\nLink: /usr/bin/java\nStatus: " + f.alternativesMode + "\nValue: " + filepath.Join(f.originalHome, "bin", "java") + "\n", "", nil
+		}
+		return "", "", fmt.Errorf("unexpected alternatives command %v", args)
 	case "systemctl":
 		if args[0] == "daemon-reload" {
 			return "", "", nil
@@ -131,6 +143,9 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 		}
 		return text, "", nil
 	case "readlink":
+		if f.alternativesMode != "" && len(args) == 2 && args[1] == "/usr/bin/java" {
+			return "/etc/alternatives/java", "", nil
+		}
 		if f.originalHome != "" && args[len(args)-1] == f.originalHome {
 			return f.originalHome, "", nil
 		}
@@ -311,6 +326,19 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 		{"login mismatch rollback", true, false, false},
 		{"legacy generated path migration", true, false, false},
 		{"installation replacement failure rollback", true, false, false},
+		{"stopped pair", false, false, false},
+		{"stopped broker", false, false, false},
+		{"stopped controller", false, false, false},
+		{"stopped combined", false, false, false},
+		{"stopped pair installation rollback", false, false, false},
+		{"stopped pair login rollback", false, false, false},
+		{"stopped external", false, false, false},
+		{"alternatives auto upgrade", true, false, false},
+		{"alternatives manual upgrade", true, false, false},
+		{"alternatives auto rollback", true, true, false},
+		{"alternatives manual rollback", true, true, false},
+		{"stopped alternatives auto", false, false, false},
+		{"stopped alternatives manual", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			version := "21.0.13"
@@ -368,7 +396,12 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 			_ = gz.Close()
 			f := &separateExecutor{work: work, current: filepath.Join(home, "bin", "java"), originalHome: home, unitDir: unitDir, archive: buffer.Bytes(), active: map[string]bool{"broker.service": true, "controller.service": tc.controller}, failStart: tc.fail, unrelated: tc.unrelated}
 			f.targetVersion = version
-			installFailure := tc.name == "installation replacement failure rollback"
+			if strings.Contains(tc.name, "alternatives auto") {
+				f.alternativesMode = "auto"
+			} else if strings.Contains(tc.name, "alternatives manual") {
+				f.alternativesMode = "manual"
+			}
+			installFailure := tc.name == "installation replacement failure rollback" || tc.name == "stopped pair installation rollback"
 			f.failInstall = installFailure
 			if tc.name == "legacy generated path migration" {
 				legacy := filepath.Join(fixture, ".tantor-java-previous", "jdk")
@@ -383,7 +416,7 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 					}
 				}
 			}
-			f.loginMismatch = tc.name == "login mismatch rollback"
+			f.loginMismatch = tc.name == "login mismatch rollback" || tc.name == "stopped pair login rollback"
 			if tc.name == "shared host different system Java" {
 				f.defaultVersion = "25.0.5"
 			}
@@ -434,8 +467,25 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 				task.Parameters["service_name"] = role
 				task.Parameters["service_role"] = role
 			}
+			allStopped := strings.HasPrefix(tc.name, "stopped ")
+			if allStopped {
+				f.active = map[string]bool{}
+				if tc.name == "stopped broker" || tc.name == "stopped controller" || tc.name == "stopped combined" {
+					delete(task.Parameters, "separate_services")
+					role := strings.TrimPrefix(tc.name, "stopped ")
+					service := role
+					if role == "combined" {
+						service, role = "kafka", "broker_controller"
+					}
+					task.Parameters["service_name"], task.Parameters["service_role"] = service, role
+				}
+			}
 			var log strings.Builder
-			err = Run(ctx, f, task, &log)
+			if tc.name == "stopped external" {
+				err = RunDiscoveredService(ctx, f, task, &log, "broker.service")
+			} else {
+				err = Run(ctx, f, task, &log)
+			}
 			if tc.unrelated {
 				if err == nil || !strings.Contains(err.Error(), "no Kafka-only fallback") || len(f.calls) != 0 || f.pending != "" {
 					t.Fatalf("shared host was not blocked before changes: %v %v", err, f.calls)
@@ -466,7 +516,17 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 			} else if err != nil || f.current != filepath.Join(home, "bin", "java") || f.runtimeTarget != home {
 				t.Fatalf("upgrade failed: %v %s", err, log.String())
 			}
-			if standalone && !f.active[standaloneUnit] || combined && !f.active["kafka.service"] || !standalone && !combined && (!f.active["broker.service"] || f.active["controller.service"] != tc.controller) {
+			if allStopped {
+				if f.healthProbes != 0 {
+					t.Fatalf("inactive services must not receive live health probes: %d", f.healthProbes)
+				}
+				if len(f.calls) != 0 || f.active["broker.service"] || f.active["controller.service"] || f.active["kafka.service"] {
+					t.Fatalf("stopped services must never be started or stopped: %v", f.calls)
+				}
+				if err == nil && (!strings.Contains(log.String(), "CONFIGURED_PENDING_START_VERIFICATION") || strings.Contains(log.String(), "health checks passed")) {
+					t.Fatalf("inactive upgrade must distinguish untested runtime: %s", log.String())
+				}
+			} else if standalone && !f.active[standaloneUnit] || combined && !f.active["kafka.service"] || !standalone && !combined && (!f.active["broker.service"] || f.active["controller.service"] != tc.controller) {
 				t.Fatal("original service states were not preserved")
 			}
 			if !tc.fail && !healthFailure && !f.loginMismatch && !installFailure {
@@ -487,6 +547,9 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 				}
 				if tc.controller {
 					want = []string{"stop broker.service", "stop controller.service", "start controller.service", "start broker.service"}
+				}
+				if allStopped {
+					want = nil
 				}
 				if !reflect.DeepEqual(f.calls, want) {
 					t.Fatalf("wrong service order: %v", f.calls)
