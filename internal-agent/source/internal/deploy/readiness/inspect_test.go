@@ -80,7 +80,7 @@ func TestMissingMeasurementsRemainBlockedAndNoMutationCommands(t *testing.T) {
 	port := fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)
 	_ = listener.Close()
 	exec := &readOnlyExecutor{}
-	r := Request{HostIP: "127.0.0.1", BrokerPort: port, Ports: []string{port}, DataPaths: []string{filepath.Join(dir, "new-data")}, RuntimeUser: "kafka", MinAvailableMemoryMb: 4096, MinDiskGb: 20, MinInodes: 10000}
+	r := Request{HostIP: "127.0.0.1", BrokerPort: port, Ports: []string{port}, DataPaths: []string{filepath.Join(dir, "new-data")}, RuntimeUser: "kafka", MinAvailableMemoryMb: 4096, MinDiskGb: 5, MinInodes: 10000}
 	report := Inspect(context.Background(), r, "candidate", exec)
 	if len(report.Checks) != len(codes) {
 		t.Fatal("incomplete contract")
@@ -131,7 +131,7 @@ func TestBrokerSizingUsesMeasuredAvailableMemory(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := Request{HostIP: "127.0.0.1", BrokerPort: "0", Ports: []string{"0"}, DataPaths: []string{filepath.Join(t.TempDir(), "data")},
-				RuntimeUser: "kafka", HeapXmx: tc.heap, MinAvailableMemoryMb: 4096, MinDiskGb: 20, MinInodes: 10000}
+				RuntimeUser: "kafka", HeapXmx: tc.heap, MinAvailableMemoryMb: 4096, MinDiskGb: 5, MinInodes: 10000}
 			report := Inspect(context.Background(), r, "candidate", &sizingExecutor{resources: tc.resources})
 			for _, check := range report.Checks {
 				if check.Code == "B03" {

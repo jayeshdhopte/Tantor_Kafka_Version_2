@@ -8,8 +8,8 @@ type MountCapacity struct {
 	AvailableInodes uint64
 }
 
-// ResourceBudget charges one reservation per process per actual filesystem.
-// Two paths on a single mount cannot both claim the same remaining capacity.
+// ResourceBudget applies one node-level disk/inode floor per actual filesystem.
+// Broker and controller paths on the same filesystem share that capacity floor.
 func ResourceBudget(p Plan, availableMemory uint64, mounts map[string]MountCapacity) error {
 	requiredMemory := p.ResourcePolicy.OSReserveMB * 1024 * 1024
 	for _, process := range p.Processes {
@@ -30,8 +30,7 @@ func ResourceBudget(p Plan, availableMemory uint64, mounts map[string]MountCapac
 		return fmt.Errorf("available memory cannot cover all planned heaps and the reviewed OS reserve: available %d MiB, required %d MiB", availableMemory/(1024*1024), requiredMemory/(1024*1024))
 	}
 	type budget struct {
-		capacity  MountCapacity
-		processes map[string]bool
+		capacity MountCapacity
 	}
 	byDevice := map[uint64]*budget{}
 	for _, process := range p.Processes {
@@ -47,7 +46,7 @@ func ResourceBudget(p Plan, availableMemory uint64, mounts map[string]MountCapac
 			}
 			entry := byDevice[capacity.Device]
 			if entry == nil {
-				entry = &budget{capacity: capacity, processes: map[string]bool{}}
+				entry = &budget{capacity: capacity}
 				byDevice[capacity.Device] = entry
 			} else if capacity.AvailableBytes < entry.capacity.AvailableBytes {
 				entry.capacity.AvailableBytes = capacity.AvailableBytes
@@ -55,13 +54,11 @@ func ResourceBudget(p Plan, availableMemory uint64, mounts map[string]MountCapac
 			if capacity.AvailableInodes < entry.capacity.AvailableInodes {
 				entry.capacity.AvailableInodes = capacity.AvailableInodes
 			}
-			entry.processes[process.Role] = true
 		}
 	}
 	for _, entry := range byDevice {
-		count := uint64(len(entry.processes))
-		if entry.capacity.AvailableBytes < p.ResourcePolicy.MinDiskGB*1024*1024*1024*count || entry.capacity.AvailableInodes < p.ResourcePolicy.MinInodes*count {
-			return fmt.Errorf("shared filesystem cannot cover all process reservations: available %d MiB and %d inodes; required %d MiB and %d inodes for %d processes", entry.capacity.AvailableBytes/(1024*1024), entry.capacity.AvailableInodes, p.ResourcePolicy.MinDiskGB*1024*count, p.ResourcePolicy.MinInodes*count, count)
+		if entry.capacity.AvailableBytes < p.ResourcePolicy.MinDiskGB*1024*1024*1024 || entry.capacity.AvailableInodes < p.ResourcePolicy.MinInodes {
+			return fmt.Errorf("filesystem is below the node storage floor: available %d MiB and %d inodes; required %d MiB and %d inodes", entry.capacity.AvailableBytes/(1024*1024), entry.capacity.AvailableInodes, p.ResourcePolicy.MinDiskGB*1024, p.ResourcePolicy.MinInodes)
 		}
 	}
 	return nil

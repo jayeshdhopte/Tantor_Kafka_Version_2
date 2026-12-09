@@ -47,8 +47,9 @@ func ValidateExternalController(ctx context.Context, hostID string, params map[s
 	return string(raw), err
 }
 
-// VerifyExternalControllerMounts applies the supplied C19 mount/access policy to
-// the selected controller paths, independently of the unused broker profile.
+// VerifyExternalControllerMounts applies the C19 filesystem and access policy to
+// selected controller paths. The storage floor is per filesystem; root-backed
+// persistent filesystems are allowed, while temporary and read-only filesystems are not.
 func VerifyExternalControllerMounts(ctx context.Context, p Plan, e executor.Executor) error {
 	for _, c := range p.Processes {
 		for _, path := range append(storagePaths(c), c.LogPath) {
@@ -69,11 +70,17 @@ func VerifyExternalControllerMounts(ctx context.Context, p Plan, e executor.Exec
 			}
 			output, _, err := e.Run(ctx, "/usr/bin/findmnt", "-n", "-o", "TARGET,FSTYPE,OPTIONS", "-T", parent)
 			if err != nil || !persistentControllerMount(output, path) {
-				return fmt.Errorf("controller storage/log path requires a non-root, writable persistent mount: %s", path)
+				return fmt.Errorf("controller storage/log path requires an identified writable persistent filesystem: %s", path)
+			}
+			if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
+				// The deployment step creates missing storage as the configured runtime user.
+				continue
+			} else if statErr != nil {
+				return fmt.Errorf("controller storage/log path cannot be inspected: %s", path)
 			}
 			for _, access := range []string{"-w", "-x"} {
-				if _, _, err = e.Run(ctx, "/usr/sbin/runuser", "-u", p.RuntimeUser, "--", "/usr/bin/test", access, parent); err != nil {
-					return fmt.Errorf("controller runtime user lacks required mount access: %s", path)
+				if _, _, err = e.Run(ctx, "/usr/sbin/runuser", "-u", p.RuntimeUser, "--", "/usr/bin/test", access, path); err != nil {
+					return fmt.Errorf("controller runtime user lacks required storage-path access: %s", path)
 				}
 			}
 		}
@@ -85,7 +92,7 @@ func persistentControllerMount(output, path string) bool {
 		return false
 	}
 	fields := strings.Fields(output)
-	if len(fields) != 3 || fields[0] == "/" || !(path == fields[0] || strings.HasPrefix(path, fields[0]+"/")) {
+	if len(fields) != 3 || !(path == fields[0] || strings.HasPrefix(path, strings.TrimSuffix(fields[0], "/")+"/")) {
 		return false
 	}
 	if fields[1] == "tmpfs" || fields[1] == "ramfs" || fields[1] == "overlay" {

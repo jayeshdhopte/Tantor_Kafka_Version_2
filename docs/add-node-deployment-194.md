@@ -57,6 +57,10 @@ Static and dynamic broker storage-format flags were tested in isolated directori
 
 Node 191's `/data` mount contained Elasticsearch data and had only about 6.7 GiB free. It was left intact. The candidate uses the separate persistent `/opt` filesystem, which had about 36 GiB available. The 20 GiB admission default was retained. Only newly created candidate directories were assigned to the Kafka user. A backup was taken before granting that user traverse-only ACL access through `/srv/apps` to the approved parcel.
 
+## 9 December 2026 readiness policy update
+
+The current Add Node storage floor is 5 GiB free per filesystem used by a candidate node, with the configured inode minimum. A writable persistent root filesystem is accepted for the user's requested lab/testing workflow; temporary and read-only filesystems remain blocked. This replaces the earlier 20 GiB per-process admission floor for new plans.
+
 `50-add-node-candidate-profile.conf` configures candidate-only runtime user, Java home, data paths and log path. It does not rewrite existing service runtimes. Broker heap inherits the per-broker service profile when the cluster-level heap is absent; conflicting broker heaps require an explicit profile. Candidate rack is explicit, bound to preview freshness and the frozen plan, and checked against live registration. It is not copied silently from another broker.
 
 The approved catalog-bound parcel cache takes precedence over a legacy same-version install cache. Readiness checks runtime-user read/execute access after validating the complete package. Formatting uses operation-owned log paths and Log4j configuration, including when Kafka runs as a non-root user.

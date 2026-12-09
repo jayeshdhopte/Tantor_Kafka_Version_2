@@ -243,7 +243,7 @@ echo 'No matching Kafka units or processes'`)
 		state = "FAIL"
 	}
 	put("C13", "Existing storage identity", state, "All intended data/metadata paths absent or empty, no symlinks", map[string]any{"paths": selectedData, "empty": storageOK}, "Inspect conflicting data manually; this preview never deletes or reformats it.")
-	put("B02", "Broker storage layout", state, "Distinct validated broker data paths and effective metadata path", paths, "Resolve storage conflicts and mount policy before proceeding.")
+	put("B02", "Broker storage layout", state, "Distinct validated broker data paths and effective metadata path", paths, "Resolve storage conflicts and path policy before proceeding.")
 
 	archive := findArchive(r)
 	if archive == "" {
@@ -279,21 +279,23 @@ systemctl --version | head -n1
 load=$(cut -d' ' -f1 /proc/loadavg); cpus=$(getconf _NPROCESSORS_ONLN)
 printf 'MemAvailableKiB=%s load1=%s cpus=%s\n' "$free_kb" "$load" "$cpus"
 [ -n "$free_kb" ] && [ "$free_kb" -ge "$1" ] && awk -v l="$load" -v c="$cpus" 'BEGIN { exit !(c>0 && l<=c) }'`, strconv.Itoa(r.MinAvailableMemoryMb*1024))
-	mountOutput, mountsOK := measure("C19", "Persistent mounts and access", "Explicit non-root persistent mount; free space/inodes; service-user access", `[ "$#" -ge 5 ] || exit 1
+	mountOutput, mountsOK := measure("C19", "Storage capacity and access", "Persistent filesystem with at least the configured free space/inodes; access for existing storage paths", `[ "$#" -ge 5 ] || exit 1
 user=$1; min_kb=$2; min_inodes=$3; shift 3
 for path in "$@"; do
   parent=$path; while [ ! -e "$parent" ] && [ "$parent" != / ]; do parent=$(dirname -- "$parent"); done
   target=$(findmnt -n -o TARGET -T "$parent") || exit 1
   fstype=$(findmnt -n -o FSTYPE -T "$parent") || exit 1
   options=$(findmnt -n -o OPTIONS -T "$parent") || exit 1
-  [ -n "$target" ] && [ "$target" != / ] || { printf 'FAIL: %s must be on a non-root persistent mount.\n' "$path"; exit 1; }
+  [ -n "$target" ] || { printf 'FAIL: filesystem could not be identified for %s.\n' "$path"; exit 1; }
   case "$fstype" in tmpfs|ramfs|overlay) printf 'FAIL: %s uses unsupported filesystem %s.\n' "$path" "$fstype"; exit 1;; esac
   case ",$options," in *,ro,*) printf 'FAIL: %s is on a read-only mount.\n' "$path"; exit 1;; esac
   [ "$(df -Pk -- "$parent" | tail -n1 | awk '{print $4}')" -ge "$min_kb" ] || { printf 'FAIL: %s has less than %s GiB free.\n' "$path" "$((min_kb/1048576))"; exit 1; }
   [ "$(df -Pi -- "$parent" | tail -n1 | awk '{print $4}')" -ge "$min_inodes" ] || { printf 'FAIL: %s has fewer than %s free inodes.\n' "$path" "$min_inodes"; exit 1; }
-  runuser -u "$user" -- test -w "$parent" && runuser -u "$user" -- test -x "$parent" ||
-    { printf 'FAIL: %s needs write and traverse access to %s for %s.\n' "$path" "$parent" "$user"; exit 1; }
-  printf '%s: mount=%s type=%s\n' "$path" "$target" "$fstype"
+  if [ -e "$path" ]; then
+    runuser -u "$user" -- test -w "$path" && runuser -u "$user" -- test -x "$path" ||
+      { printf 'FAIL: existing storage path %s needs write and traverse access for %s.\n' "$path" "$user"; exit 1; }
+  fi
+  printf '%s: filesystem=%s type=%s\n' "$path" "$target" "$fstype"
 done`, append([]string{r.RuntimeUser, strconv.Itoa(r.MinDiskGb * 1024 * 1024), strconv.Itoa(r.MinInodes)}, append(selectedData, selectedLogs...)...)...)
 	if !mountsOK {
 		for _, line := range strings.Split(mountOutput, "\n") {

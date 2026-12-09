@@ -6,7 +6,6 @@ import (
 	"context"
 	"io.translab/tantor-agent/internal/executor"
 	"os"
-	"strings"
 	"testing"
 	"time"
 )
@@ -36,8 +35,8 @@ func TestSystemJDKReadOnlyCandidateAdmission(t *testing.T) {
 	defer cancel()
 	e := &nativeCandidateEnvironment{exec: executor.New(executor.Options{PrivilegeMode: "direct"})}
 	err := e.ValidateFresh(ctx, p, p.Processes[0])
-	if err == nil || !strings.Contains(err.Error(), "shared filesystem cannot cover all process reservations") {
-		t.Fatalf("expected real capacity check after system Java admission, got: %v", err)
+	if err != nil {
+		t.Fatalf("expected system Java and the 5 GiB node storage floor to admit the candidate, got: %v", err)
 	}
-	t.Log("System Java admitted; unchanged production capacity policy correctly reports:", err)
+	t.Log("System Java and the 5 GiB node storage floor admitted the read-only candidate.")
 }

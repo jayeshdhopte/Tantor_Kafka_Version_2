@@ -25,7 +25,7 @@ func TestOptInLiveHostInspection(t *testing.T) {
 		"logPath": "/opt/tantor-external-phase2-diagnostic/logs", "installPath": "/opt/tantor-external-phase2-diagnostic/kafka",
 		"parcelDir": "/opt/tantor-external-phase2-diagnostic/cache", "artifactChecksum": strings.Repeat("a", 64),
 		"ports": []string{"19092"}, "heapXmx": "1G", "limitNofile": 100000,
-		"minAvailableMemoryMb": 4096, "minDiskGb": 20, "minInodes": 10000, "allowedJavaMajors": []int{17, 21},
+		"minAvailableMemoryMb": 4096, "minDiskGb": 5, "minInodes": 10000, "allowedJavaMajors": []int{17, 21},
 	}
 	raw, _ := json.Marshal(request)
 	report, err := Run(context.Background(), "INSPECT", string(raw), "phase2-read-only-diagnostic")

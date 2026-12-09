@@ -19,15 +19,15 @@ func capacityFixture(p Plan, bytes, inodes uint64) map[string]MountCapacity {
 	}
 	return out
 }
-func TestSharedFilesystemCannotBeDoubleCountedForTwoJVMs(t *testing.T) {
+func TestFiveGiBNodeStorageFloorAppliesOncePerFilesystem(t *testing.T) {
 	p := fixture()
-	if err := ResourceBudget(p, 8*1024*1024*1024, capacityFixture(p, 30*1024*1024*1024, 30000)); err == nil {
-		t.Fatal("same 30GB counted twice")
+	if err := ResourceBudget(p, 8*1024*1024*1024, capacityFixture(p, 4*1024*1024*1024, 30000)); err == nil {
+		t.Fatal("less than 5GB accepted")
 	}
-	if err := ResourceBudget(p, 8*1024*1024*1024, capacityFixture(p, 50*1024*1024*1024, 15000)); err == nil {
-		t.Fatal("same inode capacity counted twice")
+	if err := ResourceBudget(p, 8*1024*1024*1024, capacityFixture(p, 5*1024*1024*1024, 9999)); err == nil {
+		t.Fatal("less than the inode floor accepted")
 	}
-	if err := ResourceBudget(p, 8*1024*1024*1024, capacityFixture(p, 50*1024*1024*1024, 30000)); err != nil {
+	if err := ResourceBudget(p, 8*1024*1024*1024, capacityFixture(p, 5*1024*1024*1024, 10000)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -45,7 +45,7 @@ func TestCombinedMemoryAccountsForBothHeapsAndOSReserve(t *testing.T) {
 }
 func TestDistinctMountsAreReservedIndependentlyAndMissingPathsFail(t *testing.T) {
 	p := fixture()
-	mounts := capacityFixture(p, 25*1024*1024*1024, 15000)
+	mounts := capacityFixture(p, 5*1024*1024*1024, 10000)
 	for _, path := range append(p.Processes[1].DataPaths, p.Processes[1].LogPath) {
 		capacity := mounts[path]
 		capacity.Device = 2
@@ -62,8 +62,8 @@ func TestDistinctMountsAreReservedIndependentlyAndMissingPathsFail(t *testing.T)
 
 func TestCapacityFailureReportsTheActualCombinedReservation(t *testing.T) {
 	p := fixture()
-	err := ResourceBudget(p, 8*1024*1024*1024, capacityFixture(p, 35*1024*1024*1024, 30000))
-	if err == nil || !strings.Contains(err.Error(), "required 40960 MiB") || !strings.Contains(err.Error(), "for 2 processes") {
+	err := ResourceBudget(p, 8*1024*1024*1024, capacityFixture(p, 4*1024*1024*1024, 30000))
+	if err == nil || !strings.Contains(err.Error(), "required 5120 MiB") {
 		t.Fatalf("missing actionable capacity detail: %v", err)
 	}
 }

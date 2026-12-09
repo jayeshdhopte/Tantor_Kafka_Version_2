@@ -1,3 +1,5 @@
 tantor:
   runtime:
     environment: PRODUCTION
+  add-node-readiness:
+    min-disk-gb: 5
