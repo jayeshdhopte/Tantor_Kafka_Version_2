@@ -16,20 +16,28 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 const maxAPIResponseBytes = 4 << 20
 
 type APIClient struct {
-	baseURL  string
-	http     *http.Client
-	authType string
-	username string
-	password string
-	token    string
-	retries  int
-	logger   *slog.Logger
+	baseURL         string
+	http            *http.Client
+	authType        string
+	username        string
+	password        string
+	token           string
+	tokenFile       string
+	retries         int
+	logger          *slog.Logger
+	oauthURL        string
+	oauthID         string
+	oauthSecretFile string
+	oauthMu         sync.Mutex
+	oauthToken      string
+	oauthExpiry     time.Time
 }
 
 type APIError struct {
@@ -99,14 +107,18 @@ func NewAPIClient(cfg RuntimeConfig, logger *slog.Logger) (*APIClient, error) {
 	}
 
 	client := &APIClient{
-		baseURL:  strings.TrimRight(cfg.ServerURL, "/"),
-		http:     &http.Client{Transport: transport, Timeout: cfg.HTTPTimeout},
-		authType: cfg.AuthType,
-		username: cfg.AuthUsername,
-		password: cfg.AuthPassword,
-		token:    cfg.AuthToken,
-		retries:  cfg.HTTPRetries,
-		logger:   logger,
+		baseURL:         strings.TrimRight(cfg.ServerURL, "/"),
+		http:            &http.Client{Transport: transport, Timeout: cfg.HTTPTimeout},
+		authType:        cfg.AuthType,
+		username:        cfg.AuthUsername,
+		password:        cfg.AuthPassword,
+		token:           cfg.AuthToken,
+		tokenFile:       cfg.AuthTokenFile,
+		oauthURL:        cfg.OAuthTokenURL,
+		oauthID:         cfg.OAuthClientID,
+		oauthSecretFile: cfg.OAuthSecretFile,
+		retries:         cfg.HTTPRetries,
+		logger:          logger,
 	}
 
 	if cfg.AuthPasswordFile != "" {
@@ -130,13 +142,28 @@ func (c *APIClient) endpoint(path string) string {
 	return c.baseURL + "/" + strings.TrimLeft(path, "/")
 }
 
-func (c *APIClient) applyAuth(req *http.Request) {
+func (c *APIClient) applyAuth(req *http.Request) error {
 	switch c.authType {
+	case "oauth2":
+		token, err := c.serviceAccountToken(req.Context())
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
 	case "bearer":
-		req.Header.Set("Authorization", "Bearer "+c.token)
+		token := c.token
+		if c.tokenFile != "" {
+			current, err := readSecretFile(c.tokenFile)
+			if err != nil {
+				return errors.New("cannot read bearer token file; renew the configured credential before retrying")
+			}
+			token = current
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
 	case "basic":
 		req.SetBasicAuth(c.username, c.password)
 	}
+	return nil
 }
 
 func shouldRetryStatus(code int) bool {
@@ -171,6 +198,7 @@ func (c *APIClient) DoJSON(ctx context.Context, method, endpoint string, query u
 		requestURL += "?" + query.Encode()
 	}
 
+	authRenewed := false
 	for attempt := 0; attempt <= c.retries; attempt++ {
 		var body io.Reader
 		if bodyBytes != nil {
@@ -185,7 +213,9 @@ func (c *APIClient) DoJSON(ctx context.Context, method, endpoint string, query u
 			req.Header.Set("Content-Type", "application/json")
 		}
 		req.Header.Set("User-Agent", "tantor-discovery-agent/production")
-		c.applyAuth(req)
+		if err := c.applyAuth(req); err != nil {
+			return 0, err
+		}
 
 		resp, err := c.http.Do(req)
 		if err != nil {
@@ -204,6 +234,16 @@ func (c *APIClient) DoJSON(ctx context.Context, method, endpoint string, query u
 		_ = resp.Body.Close()
 		if readErr != nil {
 			return resp.StatusCode, readErr
+		}
+		if resp.StatusCode == http.StatusUnauthorized && c.authType == "oauth2" && !authRenewed {
+			c.oauthMu.Lock()
+			if "Bearer "+c.oauthToken == req.Header.Get("Authorization") {
+				c.oauthExpiry = time.Time{}
+			}
+			c.oauthMu.Unlock()
+			authRenewed = true
+			attempt-- // One authentication refresh, independent of transport retries.
+			continue
 		}
 
 		if shouldRetryStatus(resp.StatusCode) && attempt < c.retries {

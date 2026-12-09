@@ -39,6 +39,9 @@ type RuntimeConfig struct {
 	AuthPasswordFile         string
 	AuthToken                string
 	AuthTokenFile            string
+	OAuthTokenURL            string
+	OAuthClientID            string
+	OAuthSecretFile          string
 	CAFile                   string
 	ClientCertFile           string
 	ClientKeyFile            string
@@ -196,10 +199,13 @@ func LoadRuntimeConfig(args []string) (RuntimeConfig, error) {
 	kafkaExporterURL := fs.String("kafka-exporter-metrics-url", env("TANTOR_AGENT_KAFKA_EXPORTER_METRICS_URL", ""), "Optional Kafka Exporter HTTP /metrics URL")
 	httpTimeout := fs.Duration("http-timeout", envDuration("TANTOR_AGENT_HTTP_TIMEOUT", 20*time.Second), "Per-request HTTP timeout")
 	httpRetries := fs.Int("http-retries", envInt("TANTOR_AGENT_HTTP_RETRIES", 3), "Retry count for temporary server/network failures")
-	authType := fs.String("auth-type", env("TANTOR_AGENT_AUTH_TYPE", "none"), "Authentication: none, bearer, basic, or mtls")
+	authType := fs.String("auth-type", env("TANTOR_AGENT_AUTH_TYPE", "none"), "Authentication: none, bearer, basic, mtls, or oauth2")
 	authUsername := fs.String("auth-username", env("TANTOR_AGENT_AUTH_USERNAME", ""), "Basic-auth username")
 	authPasswordFile := fs.String("auth-password-file", env("TANTOR_AGENT_AUTH_PASSWORD_FILE", ""), "File containing the basic-auth password")
 	authTokenFile := fs.String("auth-token-file", env("TANTOR_AGENT_AUTH_TOKEN_FILE", ""), "File containing the bearer token")
+	oauthURL := fs.String("oauth-token-url", env("TANTOR_AGENT_OAUTH_TOKEN_URL", ""), "HTTPS client-credentials token endpoint")
+	oauthID := fs.String("oauth-client-id", env("TANTOR_AGENT_OAUTH_CLIENT_ID", ""), "OAuth service account client ID")
+	oauthSecret := fs.String("oauth-secret-file", env("TANTOR_AGENT_OAUTH_SECRET_FILE", ""), "File containing OAuth client secret")
 	caFile := fs.String("ca-file", env("TANTOR_AGENT_CA_FILE", ""), "PEM CA bundle for server verification")
 	clientCert := fs.String("client-cert", env("TANTOR_AGENT_CLIENT_CERT", ""), "PEM client certificate for mTLS")
 	clientKey := fs.String("client-key", env("TANTOR_AGENT_CLIENT_KEY", ""), "PEM client key for mTLS")
@@ -251,6 +257,9 @@ func LoadRuntimeConfig(args []string) (RuntimeConfig, error) {
 		AuthPasswordFile:         strings.TrimSpace(*authPasswordFile),
 		AuthToken:                env("TANTOR_AGENT_AUTH_TOKEN", ""),
 		AuthTokenFile:            strings.TrimSpace(*authTokenFile),
+		OAuthTokenURL:            strings.TrimSpace(*oauthURL),
+		OAuthClientID:            strings.TrimSpace(*oauthID),
+		OAuthSecretFile:          strings.TrimSpace(*oauthSecret),
 		CAFile:                   strings.TrimSpace(*caFile),
 		ClientCertFile:           strings.TrimSpace(*clientCert),
 		ClientKeyFile:            strings.TrimSpace(*clientKey),
@@ -364,7 +373,12 @@ func LoadRuntimeConfig(args []string) (RuntimeConfig, error) {
 	}
 	cfg.BackupRoot = filepath.Clean(cfg.BackupRoot)
 
-	validAuth := map[string]bool{"none": true, "bearer": true, "basic": true, "mtls": true}
+	validAuth := map[string]bool{"none": true, "bearer": true, "basic": true, "mtls": true, "oauth2": true}
+	if cfg.AuthType == "oauth2" {
+		if !strings.HasPrefix(cfg.OAuthTokenURL, "https://") || cfg.OAuthClientID == "" || !filepath.IsAbs(cfg.OAuthSecretFile) {
+			return RuntimeConfig{}, errors.New("oauth2 requires an HTTPS token URL, client ID and absolute secret-file path")
+		}
+	}
 	if !validAuth[cfg.AuthType] {
 		return RuntimeConfig{}, fmt.Errorf("unsupported auth type %q", cfg.AuthType)
 	}

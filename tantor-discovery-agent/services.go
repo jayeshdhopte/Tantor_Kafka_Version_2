@@ -64,7 +64,9 @@ func (d serviceDownloader) DownloadArtifact(target, dest string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	d.client.applyAuth(req)
+	if err := d.client.applyAuth(req); err != nil {
+		return "", err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	bi "io.translab/tantor-agent/pkg/backupintegrity"
+	"io.translab/tantor-agent/pkg/javaupgrade"
 	kc "io.translab/tantor-agent/pkg/kafkaconfig"
 	"log/slog"
 	"net/http"
@@ -285,7 +286,7 @@ func runManagedTask(ctx context.Context, cfg RuntimeConfig, r DiscoveredCluster,
 	return logs, nil
 }
 func runManagedPoller(ctx context.Context, client *APIClient, cfg RuntimeConfig, store *ClusterStore, logger *slog.Logger) {
-	if cfg.AuthType != "bearer" {
+	if cfg.AuthType != "bearer" && cfg.AuthType != "oauth2" {
 		logger.Warn("Managed Kafka tasks require configured bearer authentication with backend ADMIN task access")
 		return
 	}
@@ -306,6 +307,8 @@ func runManagedPoller(ctx context.Context, client *APIClient, cfg RuntimeConfig,
 	}
 	sweep()
 	lastSweep := time.Now()
+	var lastPollWarning time.Time
+	pollFailed := false
 	known := map[string]DiscoveredCluster{}
 	inventoryPath := filepath.Join(directory, "inventory.json")
 	if data, err := os.ReadFile(inventoryPath); err == nil {
@@ -334,9 +337,18 @@ func runManagedPoller(ctx context.Context, client *APIClient, cfg RuntimeConfig,
 			lastSweep = time.Now()
 		}
 		var t managedTask
-		if _, err := client.DoJSON(ctx, http.MethodPost, client.baseURL+managedAPI+"/claim", query, nil, &t); err != nil {
-			logger.Debug("managed task poll failed", "error", err)
+		if status, err := client.DoJSON(ctx, http.MethodPost, client.baseURL+managedAPI+"/claim", query, nil, &t); err != nil {
+			pollFailed = true
+			if lastPollWarning.IsZero() || time.Since(lastPollWarning) >= time.Minute {
+				logger.Warn("managed Kafka task claim failed; no new task executed", "http_status", status, "action", "check backend connectivity and renew the configured bearer token file if authentication failed")
+				lastPollWarning = time.Now()
+			}
 			continue
+		}
+		if pollFailed {
+			logger.Info("managed Kafka task polling recovered")
+			pollFailed = false
+			lastPollWarning = time.Time{}
 		}
 		if t.ID == "" {
 			continue
@@ -361,6 +373,16 @@ func runManagedPoller(ctx context.Context, client *APIClient, cfg RuntimeConfig,
 			if t.Command == "STAGE_JAVA" {
 				result = executeExternalJavaStage(taskCtx, client, cfg, taskRecords, t)
 			} else {
+				if t.Command == "JAVA_UPGRADE" {
+					taskCtx = javaupgrade.WithProgress(taskCtx, func(output string) {
+						reportCtx, reportCancel := context.WithTimeout(ctx, 3*time.Second)
+						defer reportCancel()
+						_, reportErr := client.DoJSON(reportCtx, http.MethodPost, client.baseURL+managedAPI+"/"+t.ID+"/progress", query, map[string]string{"message": output, "claimToken": t.ClaimToken}, nil)
+						if reportErr != nil {
+							logger.Debug("Java progress delivery unavailable; final result retains logs")
+						}
+					})
+				}
 				result = executeManagedTask(taskCtx, cfg, taskRecords, t)
 			}
 			cancel()

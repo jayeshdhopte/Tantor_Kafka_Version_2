@@ -31,7 +31,7 @@ public class ExternalJavaUpgradeService {
   var n=management.node(target);
   if(!cluster.equals(n.getClusterId())) throw new IllegalArgumentException("External host belongs to another cluster.");
   management.require(target,true,restart);
-  if(!Objects.toString(management.agentVersion(target),"").contains(".java-upgrade.1")) throw new IllegalArgumentException("Install the Java-upgrade capable discovery agent first.");
+  if(!Objects.toString(management.agentVersion(target),"").contains(".java-system.1")) throw new IllegalArgumentException("Install the system-Java upgrade discovery agent (.java-system.1) first.");
   var peers=nodes.findByAgentId(n.getAgentId());
   if(peers.size()!=1) {
    boolean valid=peers.size()==2 && peers.stream().allMatch(peer->cluster.equals(peer.getClusterId()) && Objects.equals(n.getHost(),peer.getHost()) && peer.getSystemdService()!=null && peer.getConfigFile()!=null)

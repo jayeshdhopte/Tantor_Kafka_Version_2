@@ -265,6 +265,12 @@ public class AgentService {
                     return;
                 }
                 if (!isTerminalTaskStatus(dto.getStatus())) {
+                    if ("JAVA_UPGRADE".equals(task.getCommand())) {
+                        String output = dto.getLogOutput();
+                        if (output != null) task.setLogOutput(output.substring(0, Math.min(output.length(), 131072)));
+                        taskRepository.save(task);
+                        return;
+                    }
                     task.setCurrentStep(dto.getCurrentStep());
                     try {
                         Map<String, String> stepLogsMap = new java.util.LinkedHashMap<>();

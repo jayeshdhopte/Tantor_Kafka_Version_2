@@ -34,6 +34,9 @@ type separateExecutor struct {
 	originalVersion        string
 	failRecovery           bool
 	workRemoved            bool
+	originalHome, unitDir  string
+	loginMismatch          bool
+	failInstall            bool
 }
 
 func (f *separateExecutor) Run(_ context.Context, cmd string, args ...string) (string, string, error) {
@@ -44,6 +47,9 @@ func (f *separateExecutor) Run(_ context.Context, cmd string, args ...string) (s
 		return "openjdk 17.0.21", "", nil
 	}
 	if strings.HasSuffix(cmd, "/bin/java") {
+		if f.originalHome != "" && cmd == filepath.Join(f.originalHome, "bin", "java") && f.runtimeTarget == "" {
+			return "openjdk 17.0.21", "", nil
+		}
 		if cmd == "/old/bin/java" || strings.HasPrefix(cmd, "/original-") {
 			if f.originalVersion != "" {
 				return "openjdk " + f.originalVersion, "", nil
@@ -78,6 +84,10 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 		unit := args[len(args)-1]
 		if args[0] == "show" {
 			switch args[1] {
+			case "--property=FragmentPath":
+				return filepath.Join(f.unitDir, unit), "", nil
+			case "--property=DropInPaths":
+				return "", "", nil
 			case "--property=LoadState":
 				return "loaded", "", nil
 			case "--property=ActiveState":
@@ -96,7 +106,7 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 			}
 		}
 		f.calls = append(f.calls, args[0]+" "+unit)
-		if args[0] == "start" && f.failRecovery && f.current == "/old/bin/java" {
+		if args[0] == "start" && f.failRecovery && f.runtimeTarget == "" {
 			return "", "", fmt.Errorf("injected recovery start failure")
 		}
 		if args[0] == "start" && unit == "broker.service" && f.failStart && (f.current != "/old/bin/java" || f.runtimeTarget != "") {
@@ -121,6 +131,9 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 		}
 		return text, "", nil
 	case "readlink":
+		if f.originalHome != "" && args[len(args)-1] == f.originalHome {
+			return f.originalHome, "", nil
+		}
 		if path := args[len(args)-1]; strings.HasPrefix(path, "/proc/") && f.pinned != nil {
 			if f.runtimeTarget != "" {
 				return filepath.Join(f.runtimeTarget, "bin", "java"), "", nil
@@ -134,6 +147,27 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 		}
 		return f.work, "", nil
 	case "install":
+		if args[len(args)-1] == filepath.Join(f.work, "recovery.json") || strings.HasSuffix(args[len(args)-1], ".before") {
+			data, e := os.ReadFile(args[len(args)-2])
+			if e != nil {
+				return "", "", e
+			}
+			return "", "", os.WriteFile(args[len(args)-1], data, 0600)
+		}
+		if f.unitDir != "" && strings.HasPrefix(args[len(args)-1], f.unitDir+"/") {
+			data, e := os.ReadFile(args[len(args)-2])
+			if e != nil {
+				return "", "", e
+			}
+			return "", "", os.WriteFile(args[len(args)-1], data, 0644)
+		}
+		if args[len(args)-1] == javaProfilePath {
+			data, e := os.ReadFile(args[len(args)-2])
+			if e != nil {
+				return "", "", e
+			}
+			return "", "", os.WriteFile(javaProfilePath, data, 0644)
+		}
 		if strings.HasPrefix(args[len(args)-1], "/etc/systemd/") {
 			if strings.HasSuffix(args[len(args)-1], ".conf.env") {
 				data, err := os.ReadFile(args[len(args)-2])
@@ -155,17 +189,52 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 		f.pending = args[len(args)-2]
 		return "", "", nil
 	case "mv":
+		if len(args) > 0 && args[0] == "-T" {
+			src, dst := args[len(args)-2], args[len(args)-1]
+			if f.failInstall && src == filepath.Join(f.work, "jdk") && dst == f.originalHome {
+				f.failInstall = false
+				return "", "", fmt.Errorf("injected installation rename failure")
+			}
+			e := os.Rename(src, dst)
+			if e == nil && dst == f.originalHome {
+				if strings.HasSuffix(src, "previous-jdk") {
+					f.runtimeTarget = ""
+				} else {
+					f.runtimeTarget = f.originalHome
+				}
+			}
+			return "", "", e
+		}
 		f.current = f.pending
 		return "", "", nil
 	case "rm":
+		if args[len(args)-1] == javaProfilePath {
+			e := os.Remove(javaProfilePath)
+			if os.IsNotExist(e) {
+				e = nil
+			}
+			return "", "", e
+		}
 		if args[len(args)-1] == f.work {
 			f.workRemoved = true
 		}
-		if strings.HasSuffix(args[len(args)-1], ".conf.env") {
-			f.runtimeTarget = ""
-		}
 		return "", "", nil
-	case "chmod", "mkdir", "tar":
+	case "bash":
+		if f.loginMismatch {
+			return "/old/java\n/old\nopenjdk 17.0.21", "", nil
+		}
+		return f.current + "\n" + f.originalHome + "\nopenjdk " + f.targetVersion, "", nil
+	case "mkdir":
+		return "", "", os.MkdirAll(args[len(args)-1], 0755)
+	case "rmdir":
+		return "", "", os.Remove(args[len(args)-1])
+	case "tar":
+		path := filepath.Join(f.work, "jdk", "bin")
+		if e := os.MkdirAll(path, 0755); e != nil {
+			return "", "", e
+		}
+		return "", "", os.WriteFile(filepath.Join(path, "java"), []byte("new-jdk"), 0755)
+	case "chmod":
 		return "", "", nil
 	}
 	return "", "", fmt.Errorf("unexpected privileged command %s %v", cmd, args)
@@ -209,6 +278,12 @@ func TestUpgradePolicyChecksActualKafkaRuntimeBeforeMutation(t *testing.T) {
 }
 
 func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
+	previousProfilePath := javaProfilePath
+	javaProfilePath = filepath.Join(t.TempDir(), "java.sh")
+	t.Cleanup(func() { javaProfilePath = previousProfilePath })
+	previousRoots := serviceUnitRoots
+	serviceUnitRoots = []string{"/tmp/"}
+	t.Cleanup(func() { serviceUnitRoots = previousRoots })
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		t.Skip("Linux isolated archive fixture requires root")
 	}
@@ -233,13 +308,40 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 		{"four-part patch upgrade", true, false, false},
 		{"four-part patch rollback", true, true, false},
 		{"shared host different system Java", true, false, true},
+		{"login mismatch rollback", true, false, false},
+		{"legacy generated path migration", true, false, false},
+		{"installation replacement failure rollback", true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			version := "21.0.13"
 			if strings.HasPrefix(tc.name, "four-part patch") {
 				version = "17.0.21.1"
 			}
-			work, err := os.MkdirTemp("/usr/lib/jvm", ".tantor-java-")
+			fixture := t.TempDir()
+			javaProfilePath = filepath.Join(fixture, "java.sh")
+			home := filepath.Join(fixture, "existing-jdk")
+			originalProfile := []byte("# existing profile\nexport JAVA_HOME=" + home + "\nexport PATH=$JAVA_HOME/bin:$PATH\n")
+			if err := os.WriteFile(javaProfilePath, originalProfile, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(home, "bin"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{"release", "bin/java"} {
+				if err := os.WriteFile(filepath.Join(home, file), []byte("old-jdk"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			unitDir := filepath.Join(fixture, "units")
+			if err := os.MkdirAll(unitDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			for _, unit := range []string{"broker.service", "controller.service", "kafka.service"} {
+				if err := os.WriteFile(filepath.Join(unitDir, unit), []byte("[Service]\nEnvironment=\"JAVA_HOME=/original-jdk\"\nExecStart=/opt/kafka/bin/kafka-server-start.sh /opt/kafka/config/server.properties\n"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			work, err := os.MkdirTemp(fixture, ".tantor-java-stage-")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -264,8 +366,24 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 			}
 			_ = tw.Close()
 			_ = gz.Close()
-			f := &separateExecutor{work: work, current: "/old/bin/java", archive: buffer.Bytes(), active: map[string]bool{"broker.service": true, "controller.service": tc.controller}, failStart: tc.fail, unrelated: tc.unrelated}
+			f := &separateExecutor{work: work, current: filepath.Join(home, "bin", "java"), originalHome: home, unitDir: unitDir, archive: buffer.Bytes(), active: map[string]bool{"broker.service": true, "controller.service": tc.controller}, failStart: tc.fail, unrelated: tc.unrelated}
 			f.targetVersion = version
+			installFailure := tc.name == "installation replacement failure rollback"
+			f.failInstall = installFailure
+			if tc.name == "legacy generated path migration" {
+				legacy := filepath.Join(fixture, ".tantor-java-previous", "jdk")
+				f.current = filepath.Join(legacy, "bin", "java")
+				f.pinned = map[string]string{"/proc/101/exe": f.current, "/proc/102/exe": f.current}
+				if e := os.WriteFile(javaProfilePath, []byte("export JAVA_HOME="+legacy+"\nexport PATH=$JAVA_HOME/bin:$PATH\n"), 0644); e != nil {
+					t.Fatal(e)
+				}
+				for _, unit := range []string{"broker.service", "controller.service"} {
+					if e := os.WriteFile(filepath.Join(unitDir, unit), []byte("[Service]\nEnvironment=\"JAVA_HOME="+home+"\"\nExecStart=/opt/kafka/bin/kafka-server-start.sh\n"), 0644); e != nil {
+						t.Fatal(e)
+					}
+				}
+			}
+			f.loginMismatch = tc.name == "login mismatch rollback"
 			if tc.name == "shared host different system Java" {
 				f.defaultVersion = "25.0.5"
 			}
@@ -318,31 +436,48 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 			}
 			var log strings.Builder
 			err = Run(ctx, f, task, &log)
+			if tc.unrelated {
+				if err == nil || !strings.Contains(err.Error(), "no Kafka-only fallback") || len(f.calls) != 0 || f.pending != "" {
+					t.Fatalf("shared host was not blocked before changes: %v %v", err, f.calls)
+				}
+				return
+			}
 			if f.failRecovery {
 				if err == nil || !strings.Contains(err.Error(), "recovery requires review") || f.workRemoved || strings.Contains(log.String(), "Restored previous Java default") {
 					t.Fatalf("unverified rollback must retain JDK and report failure: %v %s", err, log.String())
 				}
 				return
 			}
-			if tc.unrelated {
-				if f.current != "/old/bin/java" || f.pending != "" || !strings.Contains(log.String(), "preserving the system Java default") {
-					t.Fatalf("shared host default must remain untouched: %v %s", err, log.String())
-				}
-			}
-			if tc.fail || healthFailure {
-				if err == nil || f.current != "/old/bin/java" || !strings.Contains(log.String(), "Restored previous") {
+			if tc.fail || healthFailure || f.loginMismatch || installFailure {
+				if err == nil || f.current != filepath.Join(home, "bin", "java") || !strings.Contains(log.String(), "Restored previous") {
 					t.Fatalf("failed recovery: %v %s %v", err, log.String(), f.calls)
 				}
 				if f.pinned != nil && (!strings.Contains(log.String(), "Verified restored JVM and Kafka health for broker.service: /original-broker-jdk/bin/java") || !strings.Contains(log.String(), "Verified restored JVM and Kafka health for controller.service: /original-controller-jdk/bin/java")) {
 					t.Fatalf("rollback did not verify each original pinned runtime: %s", log.String())
 				}
-			} else if err != nil || (!tc.unrelated && f.current != filepath.Join(work, "jdk", "bin", "java")) || f.runtimeTarget != filepath.Join(work, "jdk") {
+				profile, e := os.ReadFile(javaProfilePath)
+				if e != nil || string(profile) != string(originalProfile) {
+					t.Fatalf("profile rollback failed: %s %v", profile, e)
+				}
+				old, e := os.ReadFile(filepath.Join(home, "bin", "java"))
+				if e != nil || string(old) != "old-jdk" {
+					t.Fatalf("old JDK content not restored: %s %v", old, e)
+				}
+			} else if err != nil || f.current != filepath.Join(home, "bin", "java") || f.runtimeTarget != home {
 				t.Fatalf("upgrade failed: %v %s", err, log.String())
 			}
 			if standalone && !f.active[standaloneUnit] || combined && !f.active["kafka.service"] || !standalone && !combined && (!f.active["broker.service"] || f.active["controller.service"] != tc.controller) {
 				t.Fatal("original service states were not preserved")
 			}
-			if !tc.fail && !healthFailure {
+			if !tc.fail && !healthFailure && !f.loginMismatch && !installFailure {
+				old, e := os.ReadFile(filepath.Join(work, "previous-jdk", "bin", "java"))
+				if e != nil || string(old) != "old-jdk" {
+					t.Fatalf("previous JDK backup missing: %s %v", old, e)
+				}
+				manifest, e := os.ReadFile(filepath.Join(work, "recovery.json"))
+				if e != nil || !strings.Contains(string(manifest), "original_java_link") {
+					t.Fatalf("recovery evidence missing: %s %v", manifest, e)
+				}
 				want := []string{"stop broker.service", "start broker.service"}
 				if combined {
 					want = []string{"stop kafka.service", "start kafka.service"}

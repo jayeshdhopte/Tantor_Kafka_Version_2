@@ -105,6 +105,20 @@ func TestExternalJavaRequiresExplicitCapabilities(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalJavaAcceptsServiceAccountAuthentication(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("root-only capability")
+	}
+	cfg := RuntimeConfig{EnableTasks: true, AuthType: "oauth2", AllowConfigWrite: true}
+	if err := validateJavaMode(cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.AllowConfigWrite = false
+	if validateJavaMode(cfg) == nil {
+		t.Fatal("OAuth bypassed write permission")
+	}
+}
 func TestExternalJavaRefusesMultipleKafkaProcesses(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("root-only capability")

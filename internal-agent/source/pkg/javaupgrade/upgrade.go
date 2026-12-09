@@ -47,7 +47,9 @@ func RunDiscoveredService(ctx context.Context, executor Executor, task *api.Task
 	return run(ctx, executor, task, log, unit)
 }
 
-func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Builder, discoveredUnit string) (err error) {
+func run(ctx context.Context, executor Executor, task *api.Task, output *strings.Builder, discoveredUnit string) (err error) {
+	log, finishProgress := wrapProgress(ctx, output)
+	defer finishProgress()
 	if runtime.GOOS != "linux" {
 		return fmt.Errorf("Java upgrade requires Linux")
 	}
@@ -76,6 +78,9 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 		return err
 	}
 	run := func(c context.Context, cmd string, args ...string) (string, error) {
+		if cmd == "systemctl" && len(args) > 0 && (args[0] == "start" || args[0] == "stop") {
+			fmt.Fprintf(log, "Service %s: %s\n", args[0], strings.Join(args[1:], " "))
+		}
 		out, stderr, runErr := executor.RunSudo(c, cmd, args...)
 		if runErr != nil {
 			return "", fmt.Errorf("%s: %w: %s", cmd, runErr, stderr)
@@ -94,6 +99,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	activeUnits := []ServiceTarget{}
 	allowedPIDs := map[string]bool{}
 	previousJVMs := map[string]string{}
+	previousVersions := map[string]string{}
 	for _, service := range services {
 		if err := validateServiceTarget(service); err != nil {
 			return err
@@ -126,6 +132,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 			if match[1] != version && !Allowed(match[1], version) {
 				return fmt.Errorf("unsupported Java upgrade for %s from %s to %s", service.Name, match[1], version)
 			}
+			previousVersions[service.Name] = match[1]
 			fmt.Fprintf(log, "Original Java version for %s: %s\n", service.Name, match[1])
 			activeUnits = append(activeUnits, service)
 		}
@@ -134,14 +141,10 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	if err != nil {
 		return err
 	}
-	// A shared host must not have its global Java default changed. Pin only
-	// the selected Kafka units instead; unrelated JVMs and their next starts
-	// retain the existing system default and service configuration.
-	changeDefault := rejectUnrelatedJava(processes, allowedPIDs) == nil
-	if !changeDefault {
-		fmt.Fprintln(log, "Other Java processes detected; upgrading selected Kafka services only and preserving the system Java default")
-	}
 	active := len(activeUnits) > 0
+	if !active {
+		return fmt.Errorf("system Java upgrade requires a running selected Kafka service so its target JVM and health can be verified; no changes made")
+	}
 	probeService := func(c context.Context, service ServiceTarget) error { return probeKafkaService(c, executor, service) }
 	for _, service := range activeUnits {
 		if err := probeService(ctx, service); err != nil {
@@ -155,6 +158,13 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 				expected = previousJVMs[service.Name]
 			}
 			if err := waitForJavaService(c, run, service.Name, expected, func(pc context.Context) error { return probeService(pc, service) }); err != nil {
+				return fmt.Errorf("%s: %w", service.Name, err)
+			}
+			wanted := version
+			if binary == "" {
+				wanted = previousVersions[service.Name]
+			}
+			if err := verifyJavaVersion(c, executor, expected, wanted); err != nil {
 				return fmt.Errorf("%s: %w", service.Name, err)
 			}
 		}
@@ -179,7 +189,60 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	for _, binary := range previousJVMs {
 		runtimeMatchesDefault = runtimeMatchesDefault && binary == previousReal
 	}
-	if changeDefault && oldVersion == version && runtimeMatchesDefault {
+	var profile javaProfile
+	profile, err = captureJavaProfile(javaProfilePath)
+	if err != nil {
+		return err
+	}
+	installationProfile, err := originalInstallationProfile(ctx, run, services, profile, previousReal)
+	if err != nil {
+		return err
+	}
+	home, err := discoverJavaHome(previousReal, installationProfile)
+	if err != nil {
+		return err
+	}
+	if e := rejectSharedJava(ctx, run, processes, allowedPIDs, home, previousReal); e != nil {
+		return fmt.Errorf("system Java upgrade blocked before changes: %w; no Kafka-only fallback is permitted", e)
+	}
+	if strings.Contains(previous, "/alternatives/") && previousReal != filepath.Join(home, "bin", "java") {
+		return fmt.Errorf("alternatives-managed system Java differs from configured JAVA_HOME; review alternatives selection before upgrade")
+	}
+	// This filesystem lock also excludes an external agent in another process.
+	// A lock left by a crashed upgrade requires recovery review, not blind retry.
+	lockPath := filepath.Join(filepath.Dir(home), "."+filepath.Base(home)+".tantor-upgrade.lock")
+	if _, err = run(ctx, "mkdir", "--", lockPath); err != nil {
+		return fmt.Errorf("cannot acquire system Java upgrade lock %s: %w", lockPath, err)
+	}
+	retainLock := false
+	defer func() {
+		if !retainLock {
+			_, _ = run(context.WithoutCancel(ctx), "rmdir", "--", lockPath)
+		}
+	}()
+	lockedDefault, lockErr := run(ctx, "readlink", "-f", "--", javaLink)
+	if lockErr != nil || lockedDefault != previousReal {
+		return fmt.Errorf("system Java changed before upgrade lock was acquired")
+	}
+	if err = verifyJavaVersion(ctx, executor, javaLink, oldVersion); err != nil {
+		return err
+	}
+	serviceFiles, err := planServiceJava(ctx, run, services, home)
+	if err != nil {
+		return err
+	}
+	runtimeSaved, err := captureRuntimeOverrides(services)
+	if err != nil {
+		return err
+	}
+	hasOverrides := false
+	for _, saved := range runtimeSaved {
+		hasOverrides = hasOverrides || saved.existed || saved.envExisted
+	}
+	if oldVersion == version && runtimeMatchesDefault && profile.home == home && len(serviceFiles) == 0 && !hasOverrides {
+		if err = verifySystemJava(ctx, executor, run, home, version); err != nil {
+			return err
+		}
 		if active {
 			if err := waitAll(ctx, previousReal); err != nil {
 				return err
@@ -188,14 +251,16 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 		fmt.Fprintf(log, "VM default Java is already %s. Kafka service state preserved.\n", version)
 		return nil
 	}
-	if (changeDefault || !active) && oldVersion != version && !Allowed(oldVersion, version) {
+	if oldVersion != version && !Allowed(oldVersion, version) {
 		return fmt.Errorf("unsupported Java upgrade from %s to %s", oldVersion, version)
 	}
-	work, err := run(ctx, "mktemp", "-d", "/usr/lib/jvm/.tantor-java-XXXXXXXX")
+	fmt.Fprintf(log, "System Java preflight: default=%s version=%s; preserving installation path %s\n", previousReal, oldVersion, home)
+	parent := filepath.Dir(home)
+	work, err := run(ctx, "mktemp", "-d", filepath.Join(parent, ".tantor-java-stage-XXXXXXXX"))
 	if err != nil {
 		return err
 	}
-	if !regexp.MustCompile(`^/usr/lib/jvm/\.tantor-java-[A-Za-z0-9]+$`).MatchString(work) {
+	if filepath.Dir(work) != parent || !regexp.MustCompile(`^\.tantor-java-stage-[A-Za-z0-9]+$`).MatchString(filepath.Base(work)) {
 		return fmt.Errorf("unexpected JDK work directory")
 	}
 	keepWork := false
@@ -242,19 +307,47 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 		return err
 	}
 	binary := filepath.Join(jdk, "bin", "java")
-	reported, _, versionErr := executor.Run(ctx, binary, "--version")
-	if versionErr != nil || !regexp.MustCompile(`^(openjdk|java) `+regexp.QuoteMeta(version)+`(\s|$)`).MatchString(reported) {
-		return fmt.Errorf("staged Java binary did not report target version %s: %v", version, versionErr)
+	if err = verifyJavaVersion(ctx, executor, binary, version); err != nil {
+		return fmt.Errorf("staged JDK: %w", err)
 	}
 	fmt.Fprintf(log, "Verified and prepared Java %s from the staged package\n", version)
 	slog.Info("Java upgrade package verified", "taskId", task.TaskID, "version", version)
 
-	runtimeSaved, captureErr := captureRuntimeOverrides(services)
-	if captureErr != nil {
-		return captureErr
-	}
 	runtimeChanged := false
+	serviceFilesChanged := false
+	profileChanged := false
+	oldMoved, newInstalled := false, false
+	backup := filepath.Join(work, "previous-jdk")
+	// Durable recovery evidence is retained alongside the old JDK. Restrict
+	// these files because unit configuration can contain sensitive settings.
+	var recoveryFiles []map[string]any
+	for _, file := range serviceFiles {
+		recoveryFiles = append(recoveryFiles, map[string]any{"path": file.path, "existed": true, "original_base64": file.before})
+	}
+	for _, file := range runtimeSaved {
+		recoveryFiles = append(recoveryFiles, map[string]any{"path": file.path, "existed": file.existed, "original_base64": file.original}, map[string]any{"path": file.path + ".env", "existed": file.envExisted, "original_base64": file.envOriginal})
+	}
+	recoveryData, marshalErr := json.MarshalIndent(map[string]any{"original_java_link": previous, "original_java_binary": previousReal, "installation_home": home, "previous_jdks": previousJVMs, "profile_existed": profile.existed, "profile_path": profile.path, "files": recoveryFiles}, "", "  ")
+	if marshalErr != nil {
+		return marshalErr
+	}
+	if err = writeJavaFile(ctx, run, filepath.Join(work, "recovery.json"), recoveryData, "0600"); err != nil {
+		return err
+	}
+	if profile.existed {
+		if err = writeJavaFile(ctx, run, filepath.Join(work, "profile.before"), profile.original, "0600"); err != nil {
+			return err
+		}
+	}
+	for i, file := range serviceFiles {
+		if err = writeJavaFile(ctx, run, filepath.Join(work, fmt.Sprintf("service-%d.before", i)), file.before, "0600"); err != nil {
+			return err
+		}
+	}
 	switched, stopped, defaultSwitched := false, false, false
+	if err = verifyConfigurationUnchanged(profile, serviceFiles); err != nil {
+		return err
+	}
 	defer func() {
 		if err == nil || (!switched && !stopped) {
 			return
@@ -271,16 +364,58 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 				}
 			}
 		}
+		if switched && len(recovery) == 0 {
+			for _, service := range services {
+				if x := verifyStoppedService(recoverCtx, run, service.Name); x != nil {
+					recovery = append(recovery, x.Error())
+				}
+			}
+		}
 		if defaultSwitched {
 			if x := switchJavaLink(recoverCtx, run, previous); x != nil {
 				recovery = append(recovery, x.Error())
 				keepWork = true
 			}
 		}
+		// Never move a JDK while a selected service may still be executing it.
+		if len(recovery) == 0 && oldMoved {
+			if newInstalled {
+				if _, x := run(recoverCtx, "mv", "-T", "--", home, jdk); x != nil {
+					recovery = append(recovery, x.Error())
+				}
+			}
+			if len(recovery) == 0 {
+				if _, x := run(recoverCtx, "mv", "-T", "--", backup, home); x != nil {
+					recovery = append(recovery, x.Error())
+				}
+			}
+		}
+		if serviceFilesChanged {
+			if x := applyServiceJava(recoverCtx, run, serviceFiles, true); x != nil {
+				recovery = append(recovery, x.Error())
+			}
+		}
 		if runtimeChanged {
 			if x := restoreRuntimeOverrides(recoverCtx, run, runtimeSaved); x != nil {
 				recovery = append(recovery, x.Error())
 				keepWork = true
+			}
+		}
+		if profileChanged {
+			if x := profile.restore(recoverCtx, run); x != nil {
+				recovery = append(recovery, fmt.Sprintf("restore system Java profile: %v", x))
+				keepWork = true
+			}
+		}
+		if _, x := run(recoverCtx, "systemctl", "daemon-reload"); x != nil {
+			recovery = append(recovery, x.Error())
+		}
+		if len(recovery) == 0 {
+			resolved, x := run(recoverCtx, "readlink", "-f", "--", javaLink)
+			if x != nil || resolved != previousReal {
+				recovery = append(recovery, "previous system Java path was not restored")
+			} else if x = verifyJavaVersion(recoverCtx, executor, javaLink, oldVersion); x != nil {
+				recovery = append(recovery, x.Error())
 			}
 		}
 		if stopped && len(recovery) == 0 {
@@ -299,6 +434,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 			// Recovery may have left a service using this JDK. Never delete it
 			// merely because rollback could not be fully verified.
 			keepWork = true
+			retainLock = true
 			err = fmt.Errorf("%w; recovery requires review: %s", err, strings.Join(recovery, "; "))
 			fmt.Fprintf(log, "Java rollback requires review: %s\n", strings.Join(recovery, "; "))
 			slog.Error("Java upgrade rollback requires review", "taskId", task.TaskID, "error", err)
@@ -325,31 +461,62 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	if err != nil {
 		return err
 	}
-	if changeDefault {
-		if err = rejectUnrelatedJava(processes, map[string]bool{}); err != nil {
-			return err
-		}
+	if err = rejectSharedJava(ctx, run, processes, map[string]bool{}, home, previousReal); err != nil {
+		return err
 	}
 	current, err := run(ctx, "readlink", "--", javaLink)
 	if err != nil || current != previous {
 		return fmt.Errorf("Java default changed during the upgrade")
 	}
 	switched = true
-	if changeDefault {
-		defaultSwitched = true
-		if err = switchJavaLink(ctx, run, binary); err != nil {
-			return err
+	fmt.Fprintf(log, "Installing verified Java %s at existing path %s; previous JDK retained at %s\n", version, home, backup)
+	if _, err = run(ctx, "mv", "-T", "--", home, backup); err != nil {
+		return err
+	}
+	oldMoved = true
+	if _, err = run(ctx, "mv", "-T", "--", jdk, home); err != nil {
+		return err
+	}
+	newInstalled = true
+	binary = filepath.Join(home, "bin", "java")
+	{
+		if previousReal != binary {
+			defaultSwitched = true
+			if err = switchJavaLink(ctx, run, binary); err != nil {
+				return err
+			}
 		}
 		resolved, resolveErr := run(ctx, "readlink", "-f", "--", javaLink)
 		if resolveErr != nil || resolved != binary {
 			return fmt.Errorf("Java default does not point to the target JDK")
 		}
+		profileChanged = true
+		if err = profile.apply(ctx, run, home); err != nil {
+			return fmt.Errorf("configure system Java profile: %w", err)
+		}
+		fmt.Fprintln(log, "System Java login profile updated; existing shells require a fresh login")
 	}
 	runtimeChanged = true
-	if err = applyRuntimeOverrides(ctx, run, runtimeSaved, jdk); err != nil {
-		return fmt.Errorf("configure Kafka Java runtime: %w", err)
+	// Retire only our previous generated overrides. Keep administrator unit
+	// settings, changing existing JAVA_HOME/JRE_HOME assignments in place.
+	for _, saved := range runtimeSaved {
+		for _, path := range []string{saved.path, saved.path + ".env"} {
+			if _, err = run(ctx, "rm", "-f", "--", path); err != nil {
+				return err
+			}
+		}
 	}
-	fmt.Fprintf(log, "Configured selected Kafka services to use JAVA_HOME and JRE_HOME=%s\n", jdk)
+	serviceFilesChanged = true
+	if err = applyServiceJava(ctx, run, serviceFiles, false); err != nil {
+		return err
+	}
+	if _, err = run(ctx, "systemctl", "daemon-reload"); err != nil {
+		return err
+	}
+	fmt.Fprintf(log, "Existing Kafka service configuration aligned with %s; no additional systemd overrides created\n", home)
+	if err = verifySystemJava(ctx, executor, run, home, version); err != nil {
+		return err
+	}
 	if active {
 		if err = transitionServices(ctx, run, activeUnits, "start"); err != nil {
 			return err
@@ -363,12 +530,12 @@ func run(ctx context.Context, executor Executor, task *api.Task, log *strings.Bu
 	} else {
 		fmt.Fprintln(log, "Kafka remains stopped. Verify the running JVM after the next start.")
 	}
-	keepWork = true
-	if changeDefault {
-		fmt.Fprintf(log, "VM default Java switched from %s to %s\n", previousReal, binary)
-	} else {
-		fmt.Fprintf(log, "Selected Kafka services upgraded; system Java default remains %s\n", previousReal)
+	if err = verifySystemJava(ctx, executor, run, home, version); err != nil {
+		return err
 	}
+	fmt.Fprintf(log, "Verified system command, fresh-login JAVA_HOME/PATH and target Java version %s\n", version)
+	keepWork = true
+	fmt.Fprintf(log, "System Java and Kafka verification completed; active path %s; previous JDK retained at %s\n", home, backup)
 	return nil
 }
 

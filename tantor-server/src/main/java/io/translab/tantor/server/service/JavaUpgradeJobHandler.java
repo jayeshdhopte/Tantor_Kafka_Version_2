@@ -79,9 +79,12 @@ public class JavaUpgradeJobHandler implements JobHandler {
                     jobs.attachAgentTask(step.getId(), id);
                     return id;
                 });
-                Task result = taskAwaiter.await(Objects.requireNonNull(taskId));
+                jobs.appendLog(job.getId(), step.getName() + ": awaiting agent execution and system/Kafka Java validation.");
+                Task result = taskAwaiter.awaitJavaUpgrade(Objects.requireNonNull(taskId),
+                        output -> jobs.appendLog(job.getId(), step.getName() + ":\n" + output));
                 jobs.completeStep(step.getId(), result.getLogOutput());
             } catch (RuntimeException ex) {
+                jobs.appendLog(job.getId(), step.getName() + " failed: " + ex.getMessage());
                 jobs.failStep(step.getId(), ex.getMessage());
                 throw ex;
             }
@@ -100,8 +103,8 @@ public class JavaUpgradeJobHandler implements JobHandler {
         }
         Host host = hosts.findById(input.hostId()).orElseThrow(() -> new IllegalArgumentException("Host not found."));
         if (!cluster.getId().equals(host.getClusterId()) || !"ONLINE".equalsIgnoreCase(hostStatus.agentConnectivityStatus(host))
-                || !Objects.toString(host.getAgentVersion(), "").contains(".java-upgrade.1")) {
-            throw new IllegalArgumentException("Host must belong to this cluster and report an online Java Upgrade agent.");
+                || !Objects.toString(host.getAgentVersion(), "").contains(".java-system.1")) {
+            throw new IllegalArgumentException("Host must belong to this cluster and report an online system-Java Upgrade agent (.java-system.1).");
         }
         var matching = assignments.findLiveAssignmentsForHost(input.hostId());
         if (matching.isEmpty() || matching.size() > 2 || matching.stream().anyMatch(a -> a.getCluster() == null || !cluster.getId().equals(a.getCluster().getId()))) throw new IllegalArgumentException("Java upgrade requires Kafka services from this cluster only.");
