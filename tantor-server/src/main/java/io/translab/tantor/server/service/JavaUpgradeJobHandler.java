@@ -253,6 +253,8 @@ public class JavaUpgradeJobHandler implements JobHandler {
                 "parcel_dir", parcel.getParcelDir(), "service_name", unit, "service_role", role,
                 "kafka_home", path.substring(0, configAt), "health_endpoint", endpoint));
         var resolvedPackage = JavaPackageFormat.resolveForJava(artifact.packageFormat(), parcel.getPackageFormat(), artifact.fileName(), parcel.getFileName());
+        if (JavaPackageFormat.RPM.equals(resolvedPackage.packageFormat()) && !Objects.toString(host.getAgentVersion(), "").contains(".java-rpm-parallel.1"))
+            throw new IllegalArgumentException("Install the parallel RPM Java upgrade agent (.java-rpm-parallel.1) before preview or execution.");
         if (resolvedPackage.fileName()!=null) parameters.put("file_name",resolvedPackage.fileName());
         if (resolvedPackage.packageFormat()!=null) parameters.put("package_format",resolvedPackage.packageFormat());
         if (separate) {

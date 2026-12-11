@@ -22,6 +22,8 @@ type recoveryFile struct {
 	BeforeMetadata, AfterMetadata *javaFileMetadata
 }
 type hostRecovery struct {
+	RPM *rpmTransaction
+
 	TaskID, Version, OldVersion, Home, Work, OriginalLink, OriginalBinary, Phase string
 	TargetHome                                                                   string
 	Mode                                                                         string
@@ -132,7 +134,7 @@ func loadHostRecovery(ctx context.Context, run javaRunner, p map[string]string) 
 	if !javaArtifactPattern.MatchString(p["recovery_task_id"]) || r.TaskID != p["recovery_task_id"] || r.Work != work || filepath.Dir(r.Home) != filepath.Dir(work) || filepath.Clean(r.Home) != r.Home || r.Home == work {
 		return nil, fmt.Errorf("Java recovery task/path binding differs")
 	}
-	for _, key := range []string{"service_name", "service_role", "artifact_id", "target_version", "kafka_home", "health_endpoint", "parcel_dir", "agent_id", "kafka_cluster_id", "node_id", "config_path"} {
+	for _, key := range []string{"service_name", "service_role", "artifact_id", "target_version", "kafka_home", "health_endpoint", "parcel_dir", "agent_id", "kafka_cluster_id", "node_id", "config_path", "file_name", "package_format"} {
 		if p[key] != r.Parameters[key] {
 			return nil, fmt.Errorf("Java recovery binding differs: %s", key)
 		}
@@ -162,6 +164,9 @@ func rollbackHost(ctx context.Context, executor Executor, task *api.Task, output
 	r, err := loadHostRecovery(ctx, run, task.Parameters)
 	if err != nil {
 		return err
+	}
+	if r.RPM != nil && (r.RPM.Archive != filepath.Join(r.Work, "jdk.rpm") || r.RPM.Info.ReleaseJavaVersion != r.Version || (r.RPM.Manager != "dnf" && r.RPM.Manager != "yum")) {
+		return fmt.Errorf("invalid durable RPM recovery binding")
 	}
 	services := append(append([]ServiceTarget{}, r.Active...), r.Inactive...)
 	if len(services) == 0 || len(services) > 2 {
@@ -258,7 +263,14 @@ func rollbackHost(ctx context.Context, executor Executor, task *api.Task, output
 	if r.TargetHome != "" {
 		targetHome = r.TargetHome
 		selectedAlternatives = r.TargetAlternatives
-		if filepath.Dir(targetHome) != filepath.Dir(r.Home) || targetHome == r.Home || !strings.HasPrefix(filepath.Base(targetHome), "jdk-"+r.Version+"-") {
+		if r.RPM != nil {
+			if targetHome != r.RPM.Info.JDKHome || validateParallelRPMLayout(r.RPM.Info, r.RPM.Files, r.Home) != nil {
+				return fmt.Errorf("invalid RPM target installation binding")
+			}
+			if err = r.RPM.verify(ctx, run); err != nil {
+				return err
+			}
+		} else if filepath.Dir(targetHome) != filepath.Dir(r.Home) || targetHome == r.Home || !strings.HasPrefix(filepath.Base(targetHome), "jdk-"+r.Version+"-") {
 			return fmt.Errorf("invalid target installation binding")
 		}
 	}
@@ -376,6 +388,11 @@ func rollbackHost(ctx context.Context, executor Executor, task *api.Task, output
 	}
 	if !kafkaOnly {
 		if err = r.Alternatives.restore(ctx, run, r.OriginalLink, r.OriginalBinary); err != nil {
+			return err
+		}
+	}
+	if r.RPM != nil {
+		if err = r.RPM.rollback(ctx, run, log); err != nil {
 			return err
 		}
 	}

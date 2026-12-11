@@ -82,8 +82,11 @@ func run(ctx context.Context, executor Executor, task *api.Task, output *strings
 	if specErr != nil {
 		return specErr
 	}
-	if spec.Format == PackageFormatRPM {
-		return fmt.Errorf("RPM Java execution is blocked: preserving previous installations and approved mode requires a verified durable RPM transaction/rollback adapter; use a TAR.GZ artifact")
+	if spec.Format == PackageFormatRPM && os.Geteuid() != 0 {
+		return fmt.Errorf("RPM Java transactions require a root-backed agent")
+	}
+	if spec.Format == PackageFormatRPM && !previewOnly && (p["cross_host_rollback"] != "true" || !javaArtifactPattern.MatchString(task.TaskID)) {
+		return fmt.Errorf("RPM upgrade requires a durable task recovery checkpoint")
 	}
 	unit := discoveredUnit
 	if unit == "" {
@@ -330,7 +333,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, output *strings
 	for _, saved := range runtimeSaved {
 		hasOverrides = hasOverrides || saved.existed || saved.envExisted
 	}
-	if !kafkaOnly && !alternatives.Bootstrap && oldVersion == version && runtimeMatchesDefault && profile.home == home && len(serviceFiles) == 0 && !hasOverrides {
+	if spec.Format != PackageFormatRPM && !kafkaOnly && !alternatives.Bootstrap && oldVersion == version && runtimeMatchesDefault && profile.home == home && len(serviceFiles) == 0 && !hasOverrides {
 		if err = verifySystemJava(ctx, executor, run, home, version); err != nil {
 			return err
 		}
@@ -374,7 +377,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, output *strings
 			}
 		}
 	}()
-	archive := filepath.Join(work, "jdk.tar.gz")
+	archive := filepath.Join(work, "jdk"+spec.Ext)
 	staged := spec.Path
 	if _, err = run(ctx, "install", "-m", "0600", "--", staged, archive); err != nil {
 		return err
@@ -387,38 +390,52 @@ func run(ctx context.Context, executor Executor, task *api.Task, output *strings
 	if len(fields) == 0 || !strings.EqualFold(fields[0], digest) {
 		return fmt.Errorf("staged JDK checksum mismatch")
 	}
-	// Validate the archive before using privileged extraction. Permit the supplied JDK license links.
-	if _, err = run(ctx, "chmod", "0644", "--", archive); err != nil {
-		return err
-	}
-	if _, err = run(ctx, "chmod", "0755", "--", work); err != nil {
-		return err
-	}
-	if err = InspectArchive(archive, version); err != nil {
-		return err
-	}
-	// Reserve a new version-specific destination. Never reuse or overwrite an
-	// existing installation, including directories owned by a package manager.
-	jdk := filepath.Join(parent, "jdk-"+version+"-"+strings.ToLower(digest[:12]))
-	if _, err = run(ctx, "mkdir", "--", jdk); err != nil {
-		return fmt.Errorf("reserve separate target JDK %s (existing paths are never overwritten): %w", jdk, err)
-	}
-	defer func() {
-		if err != nil {
-			fmt.Fprintf(log, "Separate target installation retained for inspection at %s; original JDK remains at %s\n", jdk, home)
+	var rpmPlan *rpmTransaction
+	var jdk, binary string
+	if spec.Format == PackageFormatRPM {
+		if _, err = run(ctx, "chmod", "0400", "--", archive); err != nil {
+			return err
 		}
-	}()
-	if _, err = run(ctx, "tar", "--extract", "--gzip", "--file", archive, "--directory", jdk, "--strip-components=1", "--no-same-owner", "--no-same-permissions"); err != nil {
-		return err
+		rpmPlan, err = assessRPMTransaction(ctx, run, archive, version, digest, home)
+		if err != nil {
+			return fmt.Errorf("RPM installation preflight: %w", err)
+		}
+		jdk, binary = rpmPlan.Info.JDKHome, rpmPlan.Info.JavaBinary
+		fmt.Fprintf(log, "Verified RPM checksum, approved signing key %s, architecture %s and exclusive install path %s; offline manager %s\n", rpmPlan.SigningKey, rpmPlan.Info.Architecture, jdk, rpmPlan.Manager)
+	} else {
+		// Validate the archive before using privileged extraction. Permit the supplied JDK license links.
+		if _, err = run(ctx, "chmod", "0644", "--", archive); err != nil {
+			return err
+		}
+		if _, err = run(ctx, "chmod", "0755", "--", work); err != nil {
+			return err
+		}
+		if err = InspectArchive(archive, version); err != nil {
+			return err
+		}
+		// Reserve a new version-specific destination. Never reuse or overwrite an
+		// existing installation, including directories owned by a package manager.
+		jdk = filepath.Join(parent, "jdk-"+version+"-"+strings.ToLower(digest[:12]))
+		if _, err = run(ctx, "mkdir", "--", jdk); err != nil {
+			return fmt.Errorf("reserve separate target JDK %s (existing paths are never overwritten): %w", jdk, err)
+		}
+		defer func() {
+			if err != nil {
+				fmt.Fprintf(log, "Separate target installation retained for inspection at %s; original JDK remains at %s\n", jdk, home)
+			}
+		}()
+		if _, err = run(ctx, "tar", "--extract", "--gzip", "--file", archive, "--directory", jdk, "--strip-components=1", "--no-same-owner", "--no-same-permissions"); err != nil {
+			return err
+		}
+		if _, err = run(ctx, "rm", "-f", "--", archive); err != nil {
+			return err
+		}
+		binary = filepath.Join(jdk, "bin", "java")
+		if err = verifyJavaVersion(ctx, executor, binary, version); err != nil {
+			return fmt.Errorf("staged JDK: %w", err)
+		}
 	}
-	if _, err = run(ctx, "rm", "-f", "--", archive); err != nil {
-		return err
-	}
-	binary := filepath.Join(jdk, "bin", "java")
-	if err = verifyJavaVersion(ctx, executor, binary, version); err != nil {
-		return fmt.Errorf("staged JDK: %w", err)
-	}
-	fmt.Fprintf(log, "Verified and prepared Java %s from the staged package\n", version)
+	fmt.Fprintf(log, "Verified and prepared Java %s from %s package; original JDK retained\n", version, spec.Format)
 	slog.Info("Java upgrade package verified", "taskId", task.TaskID, "version", version)
 
 	runtimeChanged := false
@@ -464,11 +481,18 @@ func run(ctx context.Context, executor Executor, task *api.Task, output *strings
 	if hostCheckpoint != nil {
 		hostCheckpoint.TargetHome = jdk
 		hostCheckpoint.Mode = string(decision.Mode)
+		hostCheckpoint.RPM = rpmPlan
 	}
 	if checkpointErr != nil {
 		return checkpointErr
 	}
+	if rpmPlan != nil {
+		if err = saveHostRecovery(ctx, run, hostCheckpoint); err != nil {
+			return err
+		}
+	}
 	switched, stopped, defaultSwitched := false, false, false
+	rpmStarted := false
 	if err = verifyConfigurationUnchanged(ctx, run, profile, serviceFiles); err != nil {
 		return err
 	}
@@ -484,7 +508,7 @@ func run(ctx context.Context, executor Executor, task *api.Task, output *strings
 		return err
 	}
 	defer func() {
-		if err == nil || (!switched && !stopped) {
+		if err == nil || (!switched && !stopped && !rpmStarted) {
 			return
 		}
 		recoverCtx, done := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -544,6 +568,17 @@ func run(ctx context.Context, executor Executor, task *api.Task, output *strings
 			if x != nil || resolved != previousReal {
 				recovery = append(recovery, "previous system Java path was not restored")
 			} else if x = verifyJavaVersion(recoverCtx, executor, javaLink, oldVersion); x != nil {
+				recovery = append(recovery, x.Error())
+			}
+		}
+		if rpmStarted && len(recovery) == 0 {
+			ps, pe := run(recoverCtx, "ps", "-eo", "pid=,comm=")
+			if pe == nil {
+				pe = rejectSharedJava(recoverCtx, run, ps, map[string]bool{}, jdk, binary)
+			}
+			if pe != nil {
+				recovery = append(recovery, pe.Error())
+			} else if x := rpmPlan.rollback(recoverCtx, run, log); x != nil {
 				recovery = append(recovery, x.Error())
 			}
 		}
@@ -617,6 +652,40 @@ func run(ctx context.Context, executor Executor, task *api.Task, output *strings
 	current, err := run(ctx, "readlink", "--", javaLink)
 	if err != nil || current != previous {
 		return fmt.Errorf("Java default changed during the upgrade")
+	}
+	if rpmPlan != nil {
+		hostCheckpoint.Phase = "RPM_INSTALLING"
+		if err = saveHostRecovery(ctx, run, hostCheckpoint); err != nil {
+			return err
+		}
+		rpmStarted = true
+		keepWork = true // Preserve the journal and protected RPM if interrupted.
+		if err = rpmPlan.install(ctx, run, log); err != nil {
+			return err
+		}
+		if err = verifyJavaVersion(ctx, executor, binary, version); err != nil {
+			return err
+		}
+		if !kafkaOnly {
+			latest, e := run(ctx, "ps", "-eo", "pid=,comm=")
+			if e != nil {
+				return e
+			}
+			mode, e := SelectUpgradeMode(ctx, run, latest, map[string]bool{})
+			if e != nil || mode.Mode != decision.Mode {
+				return fmt.Errorf("Java usage changed during RPM install; refusing to change approved mode")
+			}
+			if e = rejectSharedJava(ctx, run, latest, map[string]bool{}, home, previousReal); e != nil {
+				return e
+			}
+		}
+		// Scripts/triggers were disabled: host defaults must still match preview.
+		if err = alternatives.verify(ctx, run, previous, previousReal); err != nil {
+			return err
+		}
+		if err = verifyCapturedJavaFile(ctx, run, profile.path, profile.original, profile.metadata); err != nil {
+			return err
+		}
 	}
 	switched = true
 	fmt.Fprintf(log, "Selecting Java %s at separate installation %s; original JDK untouched at %s\n", version, jdk, home)
@@ -732,6 +801,11 @@ func run(ctx context.Context, executor Executor, task *api.Task, output *strings
 	reportInactive()
 	if hostCheckpoint != nil {
 		hostCheckpoint.TargetAlternatives = targetAlternatives
+	}
+	if rpmPlan != nil {
+		if err = rpmPlan.verify(ctx, run); err != nil {
+			return err
+		}
 	}
 	if err = completeHostCheckpoint(ctx, run, hostCheckpoint, log); err != nil {
 		return fmt.Errorf("persist completed cross-host recovery checkpoint: %w", err)

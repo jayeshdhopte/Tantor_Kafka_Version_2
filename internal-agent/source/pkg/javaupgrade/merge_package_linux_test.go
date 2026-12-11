@@ -15,7 +15,7 @@ type mergedStageRecorder struct {
 }
 
 func (e *mergedStageRecorder) RunSudo(ctx context.Context, command string, args ...string) (string, string, error) {
-	if command == "install" && len(args) > 1 && strings.HasSuffix(args[len(args)-1], "jdk.tar.gz") {
+	if command == "install" && len(args) > 1 && strings.HasPrefix(filepath.Base(args[len(args)-1]), "jdk.") {
 		e.stagedSource = args[len(args)-2]
 	}
 	return e.crossExecutor.RunSudo(ctx, command, args...)

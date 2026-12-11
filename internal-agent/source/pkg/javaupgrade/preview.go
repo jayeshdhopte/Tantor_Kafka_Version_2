@@ -60,6 +60,23 @@ func buildUpgradePreview(ctx context.Context, run javaRunner, task *api.Task, de
 		return preview, err
 	}
 	configuration := map[string]any{"profile": profile, "profileMetadata": profileMeta}
+	var rpmPlan *rpmTransaction
+	packageSpec, specErr := ResolveArchiveSpec(task.Parameters["parcel_dir"], task.Parameters["artifact_id"], task.Parameters["file_name"], task.Parameters["package_format"])
+	if specErr != nil {
+		return preview, specErr
+	}
+	if packageSpec.Format == PackageFormatRPM {
+		spec, e := ResolveArchiveSpec(task.Parameters["parcel_dir"], task.Parameters["artifact_id"], task.Parameters["file_name"], task.Parameters["package_format"])
+		if e != nil {
+			return preview, e
+		}
+		rpmPlan, e = assessRPMTransaction(ctx, run, spec.Path, preview.TargetVersion, task.Checksum, filepath.Dir(filepath.Dir(real)))
+		if e != nil {
+			return preview, fmt.Errorf("RPM preview preflight: %w", e)
+		}
+		configuration["rpmTransaction"] = rpmPlan
+	}
+
 	globals, err := systemEnvironmentSnapshots(ctx, run)
 	if err != nil {
 		return preview, err
@@ -109,6 +126,9 @@ func buildUpgradePreview(ctx context.Context, run javaRunner, task *api.Task, de
 			return preview, fmt.Errorf("preview requires a valid target checksum")
 		}
 		target := filepath.Join(filepath.Dir(home), "jdk-"+preview.TargetVersion+"-"+strings.ToLower(task.Checksum[:12]))
+		if rpmPlan != nil {
+			target = rpmPlan.Info.JDKHome
+		}
 		plan, e := planJavaConfiguration(ctx, run, services, target)
 		if e != nil {
 			return preview, fmt.Errorf("Java environment preview: %w", e)
@@ -150,6 +170,9 @@ func buildUpgradePreview(ctx context.Context, run javaRunner, task *api.Task, de
 		preview.PlannedChanges = append(preview.PlannedChanges, "Pin only selected Kafka units using unit-local configuration; preserve system Java, alternatives and login profile")
 	} else {
 		preview.PlannedChanges = append(preview.PlannedChanges, "Switch system Java selection and login environment; align supported existing Kafka Java settings")
+	}
+	if rpmPlan != nil {
+		preview.PlannedChanges = append(preview.PlannedChanges, "Install the signed local RPM in parallel with scripts/triggers and repositories disabled; remove only this target RPM on rollback")
 	}
 	return preview, nil
 }

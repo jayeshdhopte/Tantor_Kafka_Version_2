@@ -1,4 +1,4 @@
-# Java upgrade integration — 11 December 2026
+# Java upgrade integration â€” 11 December 2026
 
 ## Scope and decisions
 
@@ -19,7 +19,7 @@ Integrated the senior artifact catalog, upload, manifest, air-gap and distributi
 
 ## Important functional limitation
 
-**RPM upload/distribution/validation is available, but RPM Java execution and its preview are explicitly rejected before any executor call. TAR.GZ/TGZ is the supported upgrade execution path in this integration. This is not full completion of requirements 3/4.** Do not advertise offline RPM installation, RPM rollback, or Kafka-only RPM isolation as implemented or validated. Completing them requires a package transaction adapter with verified parallel-install policy, scriptlet/default-state isolation and durable RPM rollback data.
+The original integration commit blocked RPM execution. The local follow-up adds strict parallel RPM installation and recovery; see java-rpm-parallel-installation.md. Arbitrary vendor RPM compatibility and production validation are not claimed.
 
 Production tenant verification and a live multi-node upgrade/failure/rollback test are not established by these unit/fixture tests. No production services or original worktrees were changed during this integration. No demo records, tokens, generated artifacts, or local runtime configuration are part of the commit.
 

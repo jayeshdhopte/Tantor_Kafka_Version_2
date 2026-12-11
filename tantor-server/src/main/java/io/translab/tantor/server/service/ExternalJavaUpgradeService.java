@@ -146,6 +146,7 @@ public class ExternalJavaUpgradeService {
   var p=new LinkedHashMap<>(management.read(String.valueOf(receipt.get("parameters"))));
   if(!Objects.equals(p.get("kafka_cluster_id"),clusters.findById(cluster).orElseThrow().getKafkaClusterId())||!Objects.equals(p.get("agent_id"),n.getAgentId())||!Objects.equals(p.get("service_name"),n.getSystemdService())||!Objects.equals(p.get("config_path"),n.getConfigFile())||!Objects.equals(String.valueOf(p.get("node_id")),String.valueOf(n.getNodeId())))throw new IllegalArgumentException("External service identity changed since JDK distribution; refresh and distribute again.");
   var resolved=JavaPackageFormat.resolveForJava(approved.packageFormat(),state.getPackageFormat(),approved.fileName(),state.getFileName());
+  if(JavaPackageFormat.RPM.equals(resolved.packageFormat())&&!Objects.toString(management.agentVersion(target),"").contains(".java-rpm-parallel.1"))throw new IllegalArgumentException("Install the parallel RPM Java upgrade discovery agent (.java-rpm-parallel.1) first.");
   if(resolved.fileName()!=null)p.put("file_name",resolved.fileName());
   if(resolved.packageFormat()!=null)p.put("package_format",resolved.packageFormat());
   return p;

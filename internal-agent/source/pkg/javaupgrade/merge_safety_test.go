@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-func TestMergedRPMExecutionFailsBeforeAnyExecutorCall(t *testing.T) {
-	for _, operation := range []string{"", "PREVIEW"} {
+func TestRPMExecutionRequiresDurableRecoveryBeforeHostAccess(t *testing.T) {
+	for _, operation := range []string{""} {
 		var output strings.Builder
 		// Nil executor makes any attempt to inspect or mutate the host fail the test.
 		task := &api.Task{Checksum: strings.Repeat("a", 64), Parameters: map[string]string{
@@ -16,7 +16,7 @@ func TestMergedRPMExecutionFailsBeforeAnyExecutorCall(t *testing.T) {
 			"parcel_dir": "/srv/apps/tantor/parcels", "file_name": "jdk.rpm", "package_format": "RPM", "operation": operation,
 		}}
 		err := Run(context.Background(), nil, task, &output)
-		if err == nil || !strings.Contains(err.Error(), "RPM Java execution is blocked") {
+		if err == nil || !strings.Contains(err.Error(), "RPM upgrade requires a durable task recovery checkpoint") {
 			t.Fatalf("unsafe RPM request accepted: %v", err)
 		}
 	}
