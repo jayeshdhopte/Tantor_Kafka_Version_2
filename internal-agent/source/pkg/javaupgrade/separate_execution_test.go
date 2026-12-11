@@ -20,25 +20,28 @@ import (
 // No systemctl, Java executable, or Java symlink is touched by this executor.
 // The only real files are a tiny archive in a newly-created test directory.
 type separateExecutor struct {
-	work, current, pending string
-	archive                []byte
-	active                 map[string]bool
-	calls                  []string
-	failStart, unrelated   bool
-	pinned                 map[string]string
-	runtimeTarget          string
-	failTargetHealth       bool
-	cancelTarget           context.CancelFunc
-	defaultVersion         string
-	targetVersion          string
-	originalVersion        string
-	failRecovery           bool
-	workRemoved            bool
-	originalHome, unitDir  string
-	loginMismatch          bool
-	failInstall            bool
-	healthProbes           int
-	alternativesMode       string
+	work, current, pending   string
+	archive                  []byte
+	active                   map[string]bool
+	calls                    []string
+	failStart, unrelated     bool
+	pinned                   map[string]string
+	runtimeTarget            string
+	failTargetHealth         bool
+	cancelTarget             context.CancelFunc
+	defaultVersion           string
+	targetVersion            string
+	originalVersion          string
+	failRecovery             bool
+	workRemoved              bool
+	originalHome, unitDir    string
+	loginMismatch            bool
+	failInstall              bool
+	healthProbes             int
+	alternativesMode         string
+	alternativesValue        string
+	alternativesOriginalMode string
+	alternativesBootstrap    bool
 }
 
 func (f *separateExecutor) Run(_ context.Context, cmd string, args ...string) (string, string, error) {
@@ -49,7 +52,7 @@ func (f *separateExecutor) Run(_ context.Context, cmd string, args ...string) (s
 		return "openjdk 17.0.21", "", nil
 	}
 	if strings.HasSuffix(cmd, "/bin/java") {
-		if f.originalHome != "" && cmd == filepath.Join(f.originalHome, "bin", "java") && f.runtimeTarget == "" {
+		if f.originalHome != "" && cmd == filepath.Join(f.originalHome, "bin", "java") {
 			return "openjdk 17.0.21", "", nil
 		}
 		if cmd == "/old/bin/java" || strings.HasPrefix(cmd, "/original-") {
@@ -82,11 +85,53 @@ func (f *separateExecutor) Run(_ context.Context, cmd string, args ...string) (s
 func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string) (string, string, error) {
 	switch cmd {
 	case "sh", "base64":
+		if args[len(args)-1] == "tantor-java-manager-probe" {
+			return "update-alternatives", "", nil
+		}
+		if args[len(args)-1] == "tantor-java-registry-absent" {
+			if f.alternativesMode != "" {
+				return "", "", fmt.Errorf("registry exists")
+			}
+			return "", "", nil
+		}
 		out, err := localJavaFileCommand(context.Background(), cmd, args...)
 		return out, "", err
 	case "env":
-		if f.alternativesMode != "" && len(args) == 4 && args[1] == "update-alternatives" && args[2] == "--query" {
-			return "Name: java\nLink: /usr/bin/java\nStatus: " + f.alternativesMode + "\nValue: " + filepath.Join(f.originalHome, "bin", "java") + "\n", "", nil
+		if len(args) > 2 && args[2] == "--install" && f.alternativesMode == "" {
+			f.alternativesBootstrap = true
+			f.alternativesMode = "auto"
+		}
+		if f.alternativesMode != "" && len(args) >= 4 && args[1] == "update-alternatives" {
+			if f.alternativesValue == "" {
+				f.alternativesValue = filepath.Join(f.originalHome, "bin", "java")
+				f.alternativesOriginalMode = f.alternativesMode
+			}
+			switch args[2] {
+			case "--query":
+				return "Name: java\nLink: /usr/bin/java\nStatus: " + f.alternativesMode + "\nValue: " + f.alternativesValue + "\n", "", nil
+			case "--install":
+				return "", "", nil
+			case "--set":
+				f.alternativesValue = args[4]
+				f.alternativesMode = "manual"
+				f.current = args[4]
+				f.runtimeTarget = filepath.Dir(filepath.Dir(f.current))
+				if f.runtimeTarget == f.originalHome {
+					f.runtimeTarget = ""
+				}
+				return "", "", nil
+			case "--remove":
+				if f.alternativesBootstrap {
+					f.alternativesMode = ""
+				}
+				f.alternativesValue = filepath.Join(f.originalHome, "bin", "java")
+				f.current = f.alternativesValue
+				f.runtimeTarget = ""
+				return "", "", nil
+			case "--auto":
+				f.alternativesMode = "auto"
+				return "", "", nil
+			}
 		}
 		return "", "", fmt.Errorf("unexpected alternatives command %v", args)
 	case "systemctl":
@@ -143,6 +188,11 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 		}
 		return text, "", nil
 	case "readlink":
+		if path := args[len(args)-1]; strings.HasPrefix(path, "/tmp/") {
+			if real, e := filepath.EvalSymlinks(path); e == nil {
+				return real, "", nil
+			}
+		}
 		if f.alternativesMode != "" && len(args) == 2 && args[1] == "/usr/bin/java" {
 			return "/etc/alternatives/java", "", nil
 		}
@@ -154,6 +204,9 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 				return filepath.Join(f.runtimeTarget, "bin", "java"), "", nil
 			}
 			return f.pinned[path], "", nil
+		}
+		if path := args[len(args)-1]; path == f.alternativesValue && path != "" {
+			return path, "", nil
 		}
 		return f.current, "", nil
 	case "mktemp":
@@ -221,6 +274,10 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 			return "", "", e
 		}
 		f.current = f.pending
+		f.runtimeTarget = filepath.Dir(filepath.Dir(f.current))
+		if f.runtimeTarget == f.originalHome {
+			f.runtimeTarget = ""
+		}
 		return "", "", nil
 	case "rm":
 		if args[len(args)-1] == javaProfilePath {
@@ -238,13 +295,27 @@ func (f *separateExecutor) RunSudo(_ context.Context, cmd string, args ...string
 		if f.loginMismatch {
 			return "/old/java\n/old\nopenjdk 17.0.21", "", nil
 		}
-		return f.current + "\n" + f.originalHome + "\nopenjdk " + f.targetVersion, "", nil
+		return f.current + "\n" + filepath.Dir(filepath.Dir(f.current)) + "\nopenjdk " + f.targetVersion, "", nil
 	case "mkdir":
-		return "", "", os.MkdirAll(args[len(args)-1], 0755)
+		path := args[len(args)-1]
+		if strings.HasPrefix(filepath.Base(path), "jdk-") {
+			return "", "", os.Mkdir(path, 0755)
+		}
+		return "", "", os.MkdirAll(path, 0755)
 	case "rmdir":
 		return "", "", os.Remove(args[len(args)-1])
 	case "tar":
-		path := filepath.Join(f.work, "jdk", "bin")
+		destination := ""
+		for i, arg := range args {
+			if arg == "--directory" {
+				destination = args[i+1]
+			}
+		}
+		if f.failInstall {
+			f.failInstall = false
+			return "", "", fmt.Errorf("injected extraction failure")
+		}
+		path := filepath.Join(destination, "bin")
 		if e := os.MkdirAll(path, 0755); e != nil {
 			return "", "", e
 		}
@@ -480,14 +551,24 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 					task.Parameters["service_name"], task.Parameters["service_role"] = service, role
 				}
 			}
+			originalDirInfo, _ := os.Stat(home)
+			originalBinaryInfo, _ := os.Stat(filepath.Join(home, "bin", "java"))
 			var log strings.Builder
 			if tc.name == "stopped external" {
 				err = RunDiscoveredService(ctx, f, task, &log, "broker.service")
 			} else {
 				err = Run(ctx, f, task, &log)
 			}
+			// Both successful upgrades and every failure must leave the original
+			// directory and binary in place, not rename/recreate them for rollback.
+			afterDir, dirErr := os.Stat(home)
+			afterBinary, binaryErr := os.Stat(filepath.Join(home, "bin", "java"))
+			originalBytes, readErr := os.ReadFile(filepath.Join(home, "bin", "java"))
+			if dirErr != nil || binaryErr != nil || readErr != nil || !os.SameFile(originalDirInfo, afterDir) || !os.SameFile(originalBinaryInfo, afterBinary) || string(originalBytes) != "old-jdk" || originalBinaryInfo.Mode() != afterBinary.Mode() || !originalBinaryInfo.ModTime().Equal(afterBinary.ModTime()) {
+				t.Fatalf("original JDK was changed: %v %v %v", dirErr, binaryErr, readErr)
+			}
 			if tc.unrelated {
-				if err == nil || !strings.Contains(err.Error(), "no Kafka-only fallback") || len(f.calls) != 0 || f.pending != "" {
+				if err == nil || !strings.Contains(err.Error(), "no upgrade permitted") || len(f.calls) != 0 || f.pending != "" {
 					t.Fatalf("shared host was not blocked before changes: %v %v", err, f.calls)
 				}
 				return
@@ -499,7 +580,7 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 				return
 			}
 			if tc.fail || healthFailure || f.loginMismatch || installFailure {
-				if err == nil || f.current != filepath.Join(home, "bin", "java") || !strings.Contains(log.String(), "Restored previous") {
+				if err == nil || f.current != filepath.Join(home, "bin", "java") || (!installFailure && !strings.Contains(log.String(), "Restored previous")) {
 					t.Fatalf("failed recovery: %v %s %v", err, log.String(), f.calls)
 				}
 				if f.pinned != nil && (!strings.Contains(log.String(), "Verified restored JVM and Kafka health for broker.service: /original-broker-jdk/bin/java") || !strings.Contains(log.String(), "Verified restored JVM and Kafka health for controller.service: /original-controller-jdk/bin/java")) {
@@ -513,7 +594,7 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 				if e != nil || string(old) != "old-jdk" {
 					t.Fatalf("old JDK content not restored: %s %v", old, e)
 				}
-			} else if err != nil || f.current != filepath.Join(home, "bin", "java") || f.runtimeTarget != home {
+			} else if err != nil || f.current == filepath.Join(home, "bin", "java") || f.runtimeTarget == home || !strings.Contains(f.current, "jdk-"+version+"-") {
 				t.Fatalf("upgrade failed: %v %s", err, log.String())
 			}
 			if allStopped {
@@ -530,7 +611,7 @@ func TestSeparateUpgradeExecutionAndRecovery(t *testing.T) {
 				t.Fatal("original service states were not preserved")
 			}
 			if !tc.fail && !healthFailure && !f.loginMismatch && !installFailure {
-				old, e := os.ReadFile(filepath.Join(work, "previous-jdk", "bin", "java"))
+				old, e := os.ReadFile(filepath.Join(home, "bin", "java"))
 				if e != nil || string(old) != "old-jdk" {
 					t.Fatalf("previous JDK backup missing: %s %v", old, e)
 				}

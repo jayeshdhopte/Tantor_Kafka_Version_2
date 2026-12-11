@@ -178,7 +178,19 @@ public class ParcelService {
             parcel.setArtifactId(artifactId);
             parcel.setServiceType(defaultString(request.getServiceType(), "KAFKA"));
             parcel.setVersion(required(request.getVersion(), "version"));
-            parcel.setFileName(request.getFileName());
+            if (javaParcel) {
+                String fallbackFile = previous != null ? previous.getFileName() : null;
+                String fallbackFormat = previous != null ? previous.getPackageFormat() : null;
+                var resolvedJava = JavaPackageFormat.resolveForJava(
+                        approvedJdk == null ? fallbackFormat : approvedJdk.packageFormat(),
+                        request.getPackageFormat(),
+                        approvedJdk == null ? fallbackFile : approvedJdk.fileName(),
+                        defaultString(request.getFileName(), fallbackFile));
+                parcel.setFileName(resolvedJava.fileName());
+                parcel.setPackageFormat(resolvedJava.packageFormat());
+            } else {
+                parcel.setFileName(defaultString(request.getFileName(), previous == null ? null : previous.getFileName()));
+            }
             parcel.setChecksum(approvedJdk == null ? request.getChecksum() : approvedJdk.checksum());
             parcel.setParcelDir(resolveParcelDir(command, request, previous, hostId));
             parcel.setAction(actionForCommand(command));
@@ -204,7 +216,7 @@ public class ParcelService {
     private ParcelActionRequest copyRequest(ParcelActionRequest original, List<String> hosts) {
         ParcelActionRequest copy = new ParcelActionRequest();
         copy.setHostIds(hosts);copy.setChecksum(original.getChecksum());copy.setServiceType(original.getServiceType());copy.setVersion(original.getVersion());
-        copy.setFileName(original.getFileName());copy.setParcelDir(original.getParcelDir());copy.setParcelDirs(original.getParcelDirs());return copy;
+        copy.setFileName(original.getFileName());copy.setPackageFormat(original.getPackageFormat());copy.setParcelDir(original.getParcelDir());copy.setParcelDirs(original.getParcelDirs());return copy;
     }
 
     private Task createTask(String command, Host host, HostParcel parcel) {
@@ -222,6 +234,9 @@ public class ParcelService {
         params.put("service_type", parcel.getServiceType());
         params.put("version", parcel.getVersion());
         params.put("file_name", parcel.getFileName());
+        if (parcel.getPackageFormat() != null && !parcel.getPackageFormat().isBlank()) {
+            params.put("package_format", parcel.getPackageFormat());
+        }
         params.put("parcel_dir", parcel.getParcelDir());
         params.put("checksum", parcel.getChecksum());
         params.put("initiated_by", parcel.getCreatedBy());
@@ -343,6 +358,7 @@ public class ParcelService {
         copy.setServiceType(source.getServiceType());
         copy.setVersion(source.getVersion());
         copy.setFileName(source.getFileName());
+        copy.setPackageFormat(source.getPackageFormat());
         copy.setChecksum(source.getChecksum());
         copy.setParcelDir(source.getParcelDir());
         copy.setStatus(source.getStatus());
@@ -408,6 +424,7 @@ public class ParcelService {
         private String serviceType;
         private String version;
         private String fileName;
+        private String packageFormat;
         private String parcelDir;
         private Map<String, String> parcelDirs = new HashMap<>();
     }

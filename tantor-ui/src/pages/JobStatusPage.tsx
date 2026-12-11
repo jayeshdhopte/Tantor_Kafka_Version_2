@@ -226,6 +226,7 @@ export function JobStatusPage() {
   }
 
   const isFinished = ['SUCCESS', 'FAILED', 'PARTIAL_SUCCESS', 'ROLLED_BACK', 'ROLLBACK_FAILED'].includes(job.status);
+  const javaVerificationPending = job.type === 'JAVA_UPGRADE' && steps.some(step => step.status === 'PENDING_VERIFICATION');
   
   let displaySteps = steps;
   
@@ -398,7 +399,7 @@ export function JobStatusPage() {
           </div>
         </div>
         <div className="action-buttons">
-          {canManage && ['FAILED', 'PARTIAL_SUCCESS', 'ROLLBACK_FAILED'].includes(job.status) && (
+          {canManage && !javaVerificationPending && ['FAILED', 'PARTIAL_SUCCESS', 'ROLLBACK_FAILED'].includes(job.status) && (
             <button className="btn btn-outline-primary" onClick={handleRetry} disabled={Boolean(job.configRecoveryBlockedReason)} title={job.configRecoveryBlockedReason || undefined}>
               <RefreshCw size={14} style={{ marginRight: '6px' }} /> {job.status === 'ROLLBACK_FAILED' ? 'Retry rollback' : ['ROLLING_RESTART', 'TARGETED_CONFIG_CHANGE', 'CONFIG_CHANGE', 'QUORUM_EXPANSION', 'BROKER_ADDITION', 'EXTERNAL_BROKER_ADDITION', 'EXTERNAL_CONTROLLER_ADDITION'].includes(job.type) ? 'Retry / Resume' : 'Retry Job'}
             </button>
@@ -431,7 +432,7 @@ export function JobStatusPage() {
           <div className="summary-col">
             <div className="summary-label">Status</div>
             <div className={`status-pill ${getStatusClass(job.status)}`}>
-              {formatStatus(job.status)}
+              {javaVerificationPending ? 'Verification pending' : formatStatus(job.status)}
             </div>
           </div>
           <div className="summary-divider" />
@@ -585,7 +586,7 @@ export function JobStatusPage() {
                             textAlign: 'right',
                             flexShrink: 0
                           }}>
-                            {job?.type === 'ROLLING_RESTART' && isRunning ? (step.logs?.startsWith('Service active;') ? 'Verifying health' : 'In progress') : `${progress}% Completed`}
+                            {step.status === 'PENDING_VERIFICATION' ? 'Verification pending' : job?.type === 'ROLLING_RESTART' && isRunning ? (step.logs?.startsWith('Service active;') ? 'Verifying health' : 'In progress') : `${progress}% Completed`}
                           </span>
                         </div>
                         <div className="step-progress-track" style={{ height: '8px', background: 'var(--border-default)', borderRadius: '2px', overflow: 'hidden', width: '100%', display: 'flex' }}>

@@ -37,6 +37,16 @@ public class HostParcel {
     @Column(name = "file_name")
     private String fileName;
 
+    @Transient
+    private String packageFormat;
+
+    public String getPackageFormat() {
+        if (packageFormat != null && !packageFormat.isBlank()) {
+            return packageFormat;
+        }
+        return io.translab.tantor.server.service.JavaPackageFormat.inferFromFileName(fileName);
+    }
+
     private String checksum;
 
     @Column(nullable = false)

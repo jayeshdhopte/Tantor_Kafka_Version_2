@@ -21,8 +21,8 @@ func verifyConfigurationUnchanged(ctx context.Context, run javaRunner, profile j
 	return nil
 }
 
-// Discover a real installation, not a hardcoded deployment root. Replacing
-// its contents by same-filesystem renames preserves all existing path aliases.
+// Discover the real original installation without modifying it. New JDKs
+// are installed separately alongside this home, including when it is an alias.
 func discoverJavaHome(defaultBinary string, profile javaProfile) (string, error) {
 	home := filepath.Dir(filepath.Dir(defaultBinary))
 	if profile.home != "" {
@@ -65,6 +65,7 @@ func originalInstallationProfile(ctx context.Context, run func(context.Context, 
 	homes := map[string]bool{}
 	assignment := regexp.MustCompile(`(?:^|[\s"'])JAVA_HOME=([^\s"']+)`)
 	for _, s := range services {
+		var fragments []string
 		for _, property := range []string{"FragmentPath", "DropInPaths"} {
 			paths, e := run(ctx, "systemctl", "show", "--property="+property, "--value", "--", s.Name)
 			if e != nil {
@@ -92,6 +93,7 @@ func originalInstallationProfile(ctx context.Context, run func(context.Context, 
 				if metadata == nil {
 					return profile, fmt.Errorf("service configuration missing: %s", path)
 				}
+				fragments = append(fragments, string(data))
 				section := ""
 				for _, line := range strings.Split(string(data), "\n") {
 					line = strings.TrimSpace(line)
@@ -114,6 +116,41 @@ func originalInstallationProfile(ctx context.Context, run func(context.Context, 
 				}
 			}
 		}
+		for _, envPath := range serviceEnvironmentFiles(strings.Join(fragments, "\n")) {
+			optional := strings.HasPrefix(envPath, "-")
+			envPath = strings.TrimPrefix(envPath, "-")
+			if !filepath.IsAbs(envPath) || filepath.Clean(envPath) != envPath || strings.ContainsAny(envPath, "%$*?[]\\\"' \t") {
+				return profile, fmt.Errorf("original EnvironmentFile path requires review")
+			}
+			data, meta, e := captureJavaFile(ctx, run, envPath)
+			if e != nil {
+				return profile, e
+			}
+			if meta == nil {
+				if optional {
+					continue
+				}
+				return profile, fmt.Errorf("original EnvironmentFile missing: %s", envPath)
+			}
+			for _, line := range strings.Split(string(data), "\n") {
+				m := literalJavaAssignment.FindStringSubmatch(line)
+				if m == nil || m[2] != "JAVA_HOME" {
+					continue
+				}
+				home, _, e := environmentValue(m[3])
+				if e != nil || !filepath.IsAbs(home) || strings.Contains(home, "$") {
+					return profile, fmt.Errorf("original JAVA_HOME in EnvironmentFile requires review")
+				}
+				if strings.Contains(home, "/.tantor-java-") {
+					continue
+				}
+				real, e := filepath.EvalSymlinks(home)
+				if e != nil {
+					return profile, fmt.Errorf("original configured JAVA_HOME unavailable: %s", home)
+				}
+				homes[real] = true
+			}
+		}
 	}
 	if len(homes) != 1 {
 		return profile, fmt.Errorf("legacy generated Java path requires one verified original JAVA_HOME; found %d candidates", len(homes))
@@ -125,11 +162,12 @@ func originalInstallationProfile(ctx context.Context, run func(context.Context, 
 }
 
 // Edit the existing Environment assignments, preserving every other unit
-// setting. Unknown EnvironmentFile layouts are blocked, never guessed.
+// setting. Literal EnvironmentFiles are captured; dynamic layouts fail closed.
 func planServiceJava(ctx context.Context, run func(context.Context, string, ...string) (string, error), services []ServiceTarget, home string) ([]serviceJavaFile, error) {
 	var result []serviceJavaFile
 	seen := map[string]bool{}
 	for _, service := range services {
+		var fragments []string
 		for _, property := range []string{"FragmentPath", "DropInPaths"} {
 			paths, err := run(ctx, "systemctl", "show", "--property="+property, "--value", "--", service.Name)
 			if err != nil {
@@ -142,10 +180,6 @@ func planServiceJava(ctx context.Context, run func(context.Context, string, ...s
 				if filepath.Base(path) == "zzzz-tantor-java-upgrade.conf" {
 					continue
 				}
-				if seen[path] {
-					continue
-				}
-				seen[path] = true
 				allowed := false
 				for _, root := range serviceUnitRoots {
 					allowed = allowed || strings.HasPrefix(path, root)
@@ -160,6 +194,11 @@ func planServiceJava(ctx context.Context, run func(context.Context, string, ...s
 				if metadata == nil {
 					return nil, fmt.Errorf("service configuration missing: %s", path)
 				}
+				fragments = append(fragments, string(data))
+				if seen[path] {
+					continue
+				}
+				seen[path] = true
 				updated, e := rewriteServiceJava(string(data), home)
 				if e != nil {
 					return nil, fmt.Errorf("%s: %w", path, e)
@@ -169,12 +208,40 @@ func planServiceJava(ctx context.Context, run func(context.Context, string, ...s
 				}
 			}
 		}
+		for _, envPath := range serviceEnvironmentFiles(strings.Join(fragments, "\n")) {
+			optional := strings.HasPrefix(envPath, "-")
+			envPath = strings.TrimPrefix(envPath, "-")
+			if !filepath.IsAbs(envPath) || filepath.Clean(envPath) != envPath || strings.ContainsAny(envPath, "%$*?[]\\\"' \t") {
+				return nil, fmt.Errorf("dynamic or unsupported service EnvironmentFile requires review: %s", envPath)
+			}
+			if seen[envPath] {
+				continue
+			}
+			seen[envPath] = true
+			envData, envMeta, e := captureJavaFile(ctx, run, envPath)
+			if e != nil {
+				return nil, e
+			}
+			if envMeta == nil {
+				if optional {
+					continue
+				}
+				return nil, fmt.Errorf("required service EnvironmentFile missing: %s", envPath)
+			}
+			envAfter, e := rewriteLiteralEnvironmentFile(string(envData), home)
+			if e != nil {
+				return nil, fmt.Errorf("%s: %w", envPath, e)
+			}
+			if envAfter != string(envData) {
+				result = append(result, serviceJavaFile{envPath, envData, []byte(envAfter), envMeta})
+			}
+		}
 	}
 	return result, nil
 }
 
 func rewriteServiceJava(data, home string) (string, error) {
-	env := regexp.MustCompile(`(^|[\s"'])(?:JAVA_HOME|JRE_HOME)=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'\r\n]+)`)
+	env := regexp.MustCompile(`(^|[\s"'])(JAVA_HOME|JRE_HOME|PATH)=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'\r\n]+)`)
 	lines := strings.Split(data, "\n")
 	section := ""
 	for i, line := range lines {
@@ -188,9 +255,6 @@ func rewriteServiceJava(data, home string) (string, error) {
 		if strings.HasSuffix(trimmed, `\`) {
 			return "", fmt.Errorf("continued service directives require manual review")
 		}
-		if strings.HasPrefix(trimmed, "EnvironmentFile=") && strings.TrimSpace(strings.TrimPrefix(trimmed, "EnvironmentFile=")) != "" {
-			return "", fmt.Errorf("EnvironmentFile requires explicit review before system Java upgrade")
-		}
 		if strings.HasPrefix(trimmed, "ExecStart=") && strings.Contains(trimmed, "/bin/java") {
 			return "", fmt.Errorf("explicit Java ExecStart requires review before upgrade")
 		}
@@ -198,10 +262,57 @@ func rewriteServiceJava(data, home string) (string, error) {
 			// Match assignments within the directive's value so an unquoted
 			// first JAVA_HOME is recognized without rewriting unrelated variables.
 			prefix, value, _ := strings.Cut(line, "=")
-			lines[i] = prefix + "=" + env.ReplaceAllStringFunc(value, func(s string) string { return strings.SplitN(s, "=", 2)[0] + "=" + home })
+			var rewriteErr error
+			lines[i] = prefix + "=" + env.ReplaceAllStringFunc(value, func(s string) string {
+				pair := strings.SplitN(s, "=", 2)
+				if strings.HasSuffix(pair[0], "PATH") {
+					old, quote, e := environmentValue(pair[1])
+					if e != nil {
+						rewriteErr = e
+						return s
+					}
+					if strings.Contains(old, "$") {
+						rewriteErr = fmt.Errorf("systemd Environment PATH does not expand shell variables; review required")
+						return s
+					}
+					updated, e := alignJavaPath(old, home)
+					if e != nil {
+						rewriteErr = e
+						return s
+					}
+					return pair[0] + "=" + quote + updated + quote
+				}
+				return pair[0] + "=" + home
+			})
+			if rewriteErr != nil {
+				return "", rewriteErr
+			}
 		}
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// systemd resets EnvironmentFile= with an empty directive. Evaluate that reset
+// across ordered fragments; optional missing files are allowed, dynamic paths aren't.
+func serviceEnvironmentFiles(data string) []string {
+	var paths []string
+	section := ""
+	for _, line := range strings.Split(data, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			section = line
+		}
+		if section != "[Service]" || !strings.HasPrefix(line, "EnvironmentFile=") {
+			continue
+		}
+		value := strings.TrimSpace(strings.TrimPrefix(line, "EnvironmentFile="))
+		if value == "" {
+			paths = nil
+		} else {
+			paths = append(paths, strings.Trim(value, "\""))
+		}
+	}
+	return paths
 }
 
 func applyServiceJava(ctx context.Context, run func(context.Context, string, ...string) (string, error), files []serviceJavaFile, restore bool) error {

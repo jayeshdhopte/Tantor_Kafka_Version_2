@@ -3,12 +3,14 @@ package io.translab.tantor.artifact.service;
 import io.translab.tantor.artifact.config.StorageProperties;
 import io.translab.tantor.artifact.domain.Artifact;
 import io.translab.tantor.artifact.domain.ArtifactStatus;
+import io.translab.tantor.artifact.domain.PackageFormat;
 import io.translab.tantor.artifact.domain.ServiceType;
 import io.translab.tantor.artifact.dto.ChecksumResult;
 import io.translab.tantor.artifact.dto.ManifestDto;
 import io.translab.tantor.artifact.exception.ArtifactNotFoundException;
 import io.translab.tantor.artifact.exception.ArtifactAlreadyExistsException;
 import io.translab.tantor.artifact.exception.ChecksumMismatchException;
+import io.translab.tantor.artifact.exception.PackageValidationException;
 import io.translab.tantor.artifact.repository.ArtifactJpaRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -110,9 +112,10 @@ public class ArtifactService {
         artifact.setAction("UPLOAD");
         artifact.setRootArtifactId(artifact.getId());
         artifact.setFileName(cmd.fileName());
+        artifact.setPackageFormat(resolvePackageFormat(cmd));
         artifact.setRelativePath(artifactDir + "/" + cmd.fileName());
         artifact.setFileSizeBytes(cs.sizeBytes());
-        artifact.setContentType(cmd.contentType() != null ? cmd.contentType() : "application/gzip");
+        artifact.setContentType(resolveContentType(cmd));
         artifact.setChecksumSha256(cs.sha256());
         artifact.setChecksumMd5(cs.md5());
         artifact.setCreatedBy(cmd.createdBy() != null ? cmd.createdBy() : "system");
@@ -128,7 +131,18 @@ public class ArtifactService {
         }
 
         try {
-            // 4. Validate package contents (extraction test, Kafka version check, malware scan)
+            // 4. Validate package contents (RPM/archive structure, version check, malware scan)
+            String declaredFormat = declaredPackageFormat(cmd.attributes());
+            if (declaredFormat != null) {
+                PackageFormat parsedDeclared = PackageFormat.parse(declaredFormat)
+                        .orElseThrow(() -> new PackageValidationException("Unsupported package format: " + declaredFormat));
+                PackageFormat inferred = PackageFormat.fromFileName(cmd.fileName()).orElse(null);
+                if (inferred != null && parsedDeclared != inferred) {
+                    throw new PackageValidationException(
+                            "Declared package format " + parsedDeclared.name()
+                                    + " does not match filename " + cmd.fileName());
+                }
+            }
             packageValidator.validate(tempFile, cmd.serviceType(), cmd.version(), cmd.fileName());
 
             // 5. Move to final and set status AVAILABLE
@@ -255,6 +269,32 @@ public class ArtifactService {
         event.setUserName(event.getCreatedBy());
         event.setExecutor("artifact-repository");
         return event;
+    }
+
+    private static String resolvePackageFormat(UploadCommand cmd) {
+        String declared = declaredPackageFormat(cmd.attributes());
+        if (declared != null) {
+            return PackageFormat.parse(declared).map(PackageFormat::name).orElse(declared);
+        }
+        return PackageFormat.inferName(cmd.serviceType(), cmd.fileName());
+    }
+
+    private static String resolveContentType(UploadCommand cmd) {
+        String provided = blankToNull(cmd.contentType());
+        if (provided != null && !"application/octet-stream".equalsIgnoreCase(provided)) {
+            return provided;
+        }
+        return PackageFormat.fromFileName(cmd.fileName())
+                .map(PackageFormat::defaultContentType)
+                .orElse(provided != null ? provided : "application/gzip");
+    }
+
+    private static String declaredPackageFormat(Map<String, String> attributes) {
+        if (attributes == null || attributes.isEmpty()) {
+            return null;
+        }
+        String format = blankToNull(attributes.get("package_format"));
+        return format != null ? format : blankToNull(attributes.get("packageFormat"));
     }
 
     private static String blankToNull(String s) {

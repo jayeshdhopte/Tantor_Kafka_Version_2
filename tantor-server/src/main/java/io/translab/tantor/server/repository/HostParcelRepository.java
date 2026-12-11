@@ -14,6 +14,7 @@ public interface HostParcelRepository extends JpaRepository<HostParcel, UUID> {
     UUID recordDownloadReceipt(@org.springframework.data.repository.query.Param("taskId") UUID taskId);
     List<HostParcel> findByArtifactId(UUID artifactId);
     Optional<HostParcel> findFirstByHostIdAndArtifactIdOrderByCreatedAtDescIdDesc(String hostId, UUID artifactId);
+    List<HostParcel> findByHostIdAndServiceTypeAndStatusOrderByCreatedAtDescIdDesc(String hostId, String serviceType, String status);
     Optional<HostParcel> findFirstByLastTaskIdOrderByCreatedAtDescIdDesc(UUID lastTaskId);
 
     @org.springframework.data.jpa.repository.Query(value = """

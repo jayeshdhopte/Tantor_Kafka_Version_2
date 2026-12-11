@@ -22,6 +22,8 @@ type runtimeOverride struct {
 	envMetadata *javaFileMetadata
 }
 
+var runtimeUnitRoot = "/etc/systemd/system"
+
 // Capture only legacy Tantor-generated overrides for removal and rollback.
 // Current upgrades update supported existing service assignments in place.
 func captureRuntimeOverrides(services []ServiceTarget, runners ...javaRunner) ([]runtimeOverride, error) {
@@ -35,7 +37,7 @@ func captureRuntimeOverrides(services []ServiceTarget, runners ...javaRunner) ([
 func captureRuntimeOverridesContext(ctx context.Context, run javaRunner, services []ServiceTarget) ([]runtimeOverride, error) {
 	var saved []runtimeOverride
 	for _, s := range services {
-		p := filepath.Join("/etc/systemd/system", s.Name+".d", "zzzz-tantor-java-upgrade.conf")
+		p := filepath.Join(runtimeUnitRoot, s.Name+".d", "zzzz-tantor-java-upgrade.conf")
 		entry := runtimeOverride{path: p}
 		var err error
 		entry.original, entry.metadata, err = captureJavaFile(ctx, run, p)
@@ -99,6 +101,21 @@ func applyRuntimeOverrides(ctx context.Context, run func(context.Context, string
 	}
 	_, err := run(ctx, "systemctl", "daemon-reload")
 	return err
+}
+
+func verifyKafkaOverrides(ctx context.Context, run javaRunner, saved []runtimeOverride, jdk string) error {
+	for _, entry := range saved {
+		for path, expected := range map[string]string{
+			entry.path:          "[Service]\nEnvironmentFile=" + entry.path + ".env\n",
+			entry.path + ".env": "JAVA_HOME=" + jdk + "\nJRE_HOME=" + jdk + "\n",
+		} {
+			data, meta, err := captureJavaFile(ctx, run, path)
+			if err != nil || meta == nil || string(data) != expected {
+				return fmt.Errorf("selected Kafka Java override verification failed: %s (%v)", path, err)
+			}
+		}
+	}
+	return nil
 }
 
 func restoreRuntimeOverrides(ctx context.Context, run func(context.Context, string, ...string) (string, error), saved []runtimeOverride) error {

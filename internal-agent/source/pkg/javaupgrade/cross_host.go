@@ -23,6 +23,10 @@ type recoveryFile struct {
 }
 type hostRecovery struct {
 	TaskID, Version, OldVersion, Home, Work, OriginalLink, OriginalBinary, Phase string
+	TargetHome                                                                   string
+	Mode                                                                         string
+	ProfilePath                                                                  string
+	TargetAlternatives                                                           *javaAlternatives
 	Parameters                                                                   map[string]string
 	Active, Inactive                                                             []ServiceTarget
 	PreviousJVMs, PreviousVersions, Units                                        map[string]string
@@ -52,6 +56,7 @@ func checkpointHost(ctx context.Context, run javaRunner, task *api.Task, work, h
 		return nil, fmt.Errorf("cross-host recovery requires the original task UUID")
 	}
 	r := &hostRecovery{TaskID: task.TaskID, Version: task.Parameters["target_version"], OldVersion: oldVersion, Home: home, Work: work, OriginalLink: link, OriginalBinary: binary, Phase: "PREPARED", Parameters: task.Parameters, Active: active, Inactive: inactive, PreviousJVMs: previousJVMs, PreviousVersions: previousVersions, Alternatives: alternatives, Units: map[string]string{}}
+	r.ProfilePath = profile.path
 	paths := map[string]bool{profile.path: true}
 	for _, f := range files {
 		paths[f.path] = true
@@ -237,14 +242,35 @@ func rollbackHost(ctx context.Context, executor Executor, task *api.Task, output
 	if e != nil || real != r.Home {
 		return fmt.Errorf("Java home changed before recovery")
 	}
-	if err = verifyJavaVersion(ctx, executor, "/usr/bin/java", r.Version); err != nil {
+	kafkaOnly := r.Mode == string(KafkaOnlyMode)
+	if r.Mode != "" && r.Mode != string(SystemLevelMode) && !kafkaOnly {
+		return fmt.Errorf("unsupported recovery upgrade mode")
+	}
+	expectedSystemVersion := r.Version
+	if kafkaOnly {
+		expectedSystemVersion = r.OldVersion
+	}
+	if err = verifyJavaVersion(ctx, executor, "/usr/bin/java", expectedSystemVersion); err != nil {
 		return err
 	}
+	targetHome := r.Home
+	selectedAlternatives := r.Alternatives
+	if r.TargetHome != "" {
+		targetHome = r.TargetHome
+		selectedAlternatives = r.TargetAlternatives
+		if filepath.Dir(targetHome) != filepath.Dir(r.Home) || targetHome == r.Home || !strings.HasPrefix(filepath.Base(targetHome), "jdk-"+r.Version+"-") {
+			return fmt.Errorf("invalid target installation binding")
+		}
+	}
 	resolved, e := run(ctx, "readlink", "-f", "--", "/usr/bin/java")
-	if e != nil || resolved != filepath.Join(r.Home, "bin", "java") {
+	expectedSystemBinary := filepath.Join(targetHome, "bin", "java")
+	if kafkaOnly {
+		expectedSystemBinary = r.OriginalBinary
+	}
+	if e != nil || resolved != expectedSystemBinary {
 		return fmt.Errorf("system Java drifted before recovery")
 	}
-	if err = r.Alternatives.verify(ctx, run, r.OriginalLink, resolved); err != nil {
+	if err = selectedAlternatives.verify(ctx, run, r.OriginalLink, resolved); err != nil {
 		return err
 	}
 	for _, f := range r.Files {
@@ -263,7 +289,7 @@ func rollbackHost(ctx context.Context, executor Executor, task *api.Task, output
 			return fmt.Errorf("Kafka is not running before recovery: %s", s.Name)
 		}
 		exe, e := run(ctx, "readlink", "-f", "--", "/proc/"+pid+"/exe")
-		if e != nil || exe != resolved {
+		if e != nil || exe != filepath.Join(targetHome, "bin", "java") {
 			return fmt.Errorf("Kafka JVM drifted: %s", s.Name)
 		}
 		allowed[pid] = true
@@ -284,11 +310,18 @@ func rollbackHost(ctx context.Context, executor Executor, task *api.Task, output
 	if e != nil {
 		return e
 	}
-	if err = rejectSharedJava(ctx, run, processes, allowed, r.Home, resolved); err != nil {
+	if err = rejectSharedJava(ctx, run, processes, allowed, targetHome, filepath.Join(targetHome, "bin", "java")); err != nil {
 		return err
 	}
 	backup := filepath.Join(r.Work, "previous-jdk")
-	if err = verifyJavaVersion(ctx, executor, filepath.Join(backup, "bin", "java"), r.OldVersion); err != nil {
+	if r.TargetHome != "" {
+		backup = r.Home
+	}
+	previousBinary := filepath.Join(backup, "bin", "java")
+	if r.TargetHome != "" {
+		previousBinary = r.OriginalBinary
+	}
+	if err = verifyJavaVersion(ctx, executor, previousBinary, r.OldVersion); err != nil {
 		return fmt.Errorf("previous JDK backup cannot be verified: %w", err)
 	}
 	r.Phase = "RESTORING"
@@ -309,19 +342,26 @@ func rollbackHost(ctx context.Context, executor Executor, task *api.Task, output
 	if err != nil {
 		return err
 	}
-	if err = rejectSharedJava(ctx, run, processes, map[string]bool{}, r.Home, resolved); err != nil {
+	if err = rejectSharedJava(ctx, run, processes, map[string]bool{}, targetHome, filepath.Join(targetHome, "bin", "java")); err != nil {
 		return err
 	}
-	if _, err = run(ctx, "mv", "-T", "--", r.Home, filepath.Join(r.Work, "rolled-back-target-jdk")); err != nil {
-		return err
+	if r.TargetHome == "" {
+		if _, err = run(ctx, "mv", "-T", "--", r.Home, filepath.Join(r.Work, "rolled-back-target-jdk")); err != nil {
+			return err
+		}
+		if _, err = run(ctx, "mv", "-T", "--", backup, r.Home); err != nil {
+			return err
+		}
 	}
-	if _, err = run(ctx, "mv", "-T", "--", backup, r.Home); err != nil {
-		return err
-	}
-	if err = switchJavaLink(ctx, run, r.OriginalLink); err != nil {
-		return err
+	if !kafkaOnly && r.Alternatives == nil {
+		if err = switchJavaLink(ctx, run, r.OriginalLink); err != nil {
+			return err
+		}
 	}
 	for _, f := range r.Files {
+		if kafkaOnly && f.Path == r.ProfilePath {
+			continue
+		}
 		if f.BeforeMetadata == nil {
 			_, err = run(ctx, "rm", "-f", "--", f.Path)
 		} else {
@@ -334,8 +374,10 @@ func rollbackHost(ctx context.Context, executor Executor, task *api.Task, output
 	if _, err = run(ctx, "systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	if err = r.Alternatives.restore(ctx, run, r.OriginalLink, r.OriginalBinary); err != nil {
-		return err
+	if !kafkaOnly {
+		if err = r.Alternatives.restore(ctx, run, r.OriginalLink, r.OriginalBinary); err != nil {
+			return err
+		}
 	}
 	if err = transitionServices(ctx, run, r.Active, "start"); err != nil {
 		return err

@@ -47,6 +47,8 @@ class JavaUpgradeJobHandlerTest {
     private final ExternalJavaUpgradeService externalJava = mock(ExternalJavaUpgradeService.class);
     private final JavaUpgradeRollingPolicy rolling = mock(JavaUpgradeRollingPolicy.class);
     private final JavaUpgradeRecoveryService recovery = mock(JavaUpgradeRecoveryService.class);
+    private final JavaUpgradeRestartWorkflow restartWorkflow=mock(JavaUpgradeRestartWorkflow.class);
+    { when(restartWorkflow.executeNode(any(),any(),any(),anyBoolean(),any())).thenAnswer(call->((java.util.function.Supplier<Task>)call.getArgument(4)).get()); }
     private final ObjectMapper json = new ObjectMapper();
     private final TransactionTemplate transactions = new TransactionTemplate() {
         @Override
@@ -55,7 +57,7 @@ class JavaUpgradeJobHandlerTest {
         }
     };
     private final JavaUpgradeJobHandler handler = new JavaUpgradeJobHandler(
-            jobs, clusters, hosts, assignments, tasks, parcels, catalog, hostStatus, json, transactions, awaiter, externalJava, rolling, recovery);
+            jobs, clusters, hosts, assignments, tasks, parcels, catalog, hostStatus, json, transactions, awaiter, externalJava, rolling, recovery, restartWorkflow);
 
     @ParameterizedTest
     @ValueSource(strings = {"17.0", "17.0.21.1.2", "17.0.21-ea", "17.0.21;id"})
@@ -131,7 +133,7 @@ class JavaUpgradeJobHandlerTest {
         when(externalJava.external(clusterId)).thenReturn(true);
         when(externalJava.cluster(clusterId)).thenReturn(cluster);
         when(externalJava.prepare(clusterId,target,artifact,"21.0.13")).thenReturn(java.util.Map.of("artifact_id",artifact.toString()));
-        when(externalJava.enqueue(clusterId,target,artifact,"21.0.13")).thenReturn(taskId);
+        when(externalJava.enqueue(clusterId,target,artifact,"21.0.13",true)).thenReturn(taskId);
         when(jobs.createJob(any(),anyList())).thenAnswer(call->{Job j=call.getArgument(0);j.setId(jobId);List<JobStep> steps=call.getArgument(1);steps.forEach(s->s.setId(UUID.randomUUID()));when(jobs.getSteps(jobId)).thenReturn(steps);return j;});
         assertThat(handler.schedule(clusterId,artifact,List.of(target),"21.0.13")).isEqualTo(jobId);
         when(awaiter.awaitJavaUpgrade(eq(taskId), any())).thenThrow(new IllegalStateException("External JVM verification failed"));
@@ -218,6 +220,73 @@ class JavaUpgradeJobHandlerTest {
         doThrow(new JavaUpgradeRecoveryException(true,"restored",null)).when(recovery).compensate(eq(job),eq(clusterId),anyList(),any());
         assertThatThrownBy(()->handler.execute(job)).hasMessage("restored");
         verifyNoInteractions(tasks,catalog,externalJava,awaiter,rolling);
+    }
+
+    @Test
+    void singleHostPostHealthFailureInvokesRecoveryAndNeverCompletesStep() throws Exception {
+        UUID clusterId=UUID.randomUUID();Job job=new Job();job.setId(UUID.randomUUID());
+        var cluster=new Cluster();cluster.setId(clusterId);cluster.setMode("kraft");cluster.setStatus("SUCCESS");
+        cluster.setOriginType("INTERNAL");cluster.setServices(List.of(new ClusterServiceAssignment()));
+        when(clusters.findById(clusterId)).thenReturn(Optional.of(cluster));
+        var step=new JobStep();step.setId(UUID.randomUUID());step.setTargetId("one");step.setStatus(JobStepStatus.PENDING);
+        step.setPayload(json.writeValueAsString(java.util.Map.of("clusterId",clusterId,"artifactId",UUID.randomUUID(),"hostId","one","version","21.0.13","kafkaVersion","4.1.0")));
+        when(jobs.getSteps(job.getId())).thenReturn(List.of(step));
+        var failure=new RollingRestartWorkflow.PostRestartHealthException(new IllegalStateException("offline partition after restart"));
+        doThrow(failure).when(restartWorkflow).executeNode(any(),any(),any(),anyBoolean(),any());
+        assertThatThrownBy(()->handler.execute(job)).isSameAs(failure);
+        verify(recovery).compensate(eq(job),eq(clusterId),eq(List.of(step)),eq(failure));
+        verify(jobs,never()).completeStep(any(),any());
+        verifyNoInteractions(tasks,awaiter);
+    }
+
+    @Test
+    void existingExternalTaskIsAwaitedBeforeSelectingOrDispatchingAnotherHost() throws Exception {
+        UUID clusterId=UUID.randomUUID(),taskId=UUID.randomUUID();Job job=new Job();job.setId(UUID.randomUUID());
+        var cluster=new Cluster();cluster.setId(clusterId);when(externalJava.external(clusterId)).thenReturn(true);
+        when(externalJava.cluster(clusterId)).thenReturn(cluster);
+        var pending=new java.util.ArrayList<JobStep>();
+        for(String host:List.of("external:one","external:two")) {
+            var step=new JobStep();step.setId(UUID.randomUUID());step.setTargetId(host);step.setStatus(JobStepStatus.IN_PROGRESS);
+            step.setPayload(json.writeValueAsString(java.util.Map.of("clusterId",clusterId,"artifactId",UUID.randomUUID(),"hostId",host,"version","21.0.13","kafkaVersion","4.1.0")));
+            pending.add(step);
+        }
+        pending.get(1).setExternalKafkaTaskId(taskId);when(jobs.getSteps(job.getId())).thenReturn(pending);
+        when(awaiter.awaitJavaUpgrade(eq(taskId),any())).thenThrow(new IllegalStateException("await original external task"));
+        assertThatThrownBy(()->handler.execute(job)).hasMessage("await original external task");
+        verify(awaiter).awaitJavaUpgrade(eq(taskId),any());
+        verify(rolling,never()).next(any(),anyList());
+        verify(externalJava,never()).enqueue(any(),anyString(),any(),anyString(),anyBoolean());
+        verifyNoInteractions(tasks);
+    }
+
+    @Test
+    void configurationOnlyAgentResultBlocksSuccessAndNextHostWithoutRollback() throws Exception {
+        UUID clusterId=UUID.randomUUID(),taskId=UUID.randomUUID();Job job=new Job();job.setId(UUID.randomUUID());
+        var cluster=new Cluster();cluster.setId(clusterId);when(externalJava.external(clusterId)).thenReturn(true);
+        when(externalJava.cluster(clusterId)).thenReturn(cluster);
+        var steps=new java.util.ArrayList<JobStep>();
+        for(String host:List.of("external:one","external:two")) {
+            var step=new JobStep();step.setId(UUID.randomUUID());step.setTargetId(host);step.setStatus(JobStepStatus.IN_PROGRESS);
+            step.setPayload(json.writeValueAsString(java.util.Map.of("clusterId",clusterId,"artifactId",UUID.randomUUID(),"hostId",host,"version","21.0.13","kafkaVersion","4.1.0")));
+            steps.add(step);
+        }
+        steps.getFirst().setExternalKafkaTaskId(taskId);when(jobs.getSteps(job.getId())).thenReturn(steps);
+        var result=new Task();result.setLogOutput("CONFIGURED_PENDING_START_VERIFICATION: controller.service remains stopped\n");
+        when(awaiter.awaitJavaUpgrade(eq(taskId),any())).thenReturn(result);
+        assertThatThrownBy(()->handler.execute(job)).isInstanceOf(JavaUpgradeAwaitingVerification.class);
+        verify(jobs).awaitJavaVerification(eq(steps.getFirst().getId()),contains("controller.service"));
+        verify(jobs,never()).completeStep(any(),any());verify(jobs,never()).failStep(any(),any());
+        verify(recovery,never()).compensate(any(),any(),anyList(),any());
+        verify(rolling,never()).next(any(),anyList());
+        verify(externalJava,never()).enqueue(any(),anyString(),any(),anyString(),anyBoolean());
+    }
+
+    @Test
+    void pendingVerificationCannotRerunUpgradeOrStartServicesOnResume() {
+        var job=new Job();job.setId(UUID.randomUUID());var step=new JobStep();step.setStatus(JobStepStatus.PENDING_VERIFICATION);
+        when(jobs.getSteps(job.getId())).thenReturn(List.of(step));
+        assertThatThrownBy(()->handler.execute(job)).isInstanceOf(JavaUpgradeAwaitingVerification.class);
+        verifyNoInteractions(restartWorkflow,tasks,awaiter,externalJava,rolling);
     }
 
     private java.util.Map<?, ?> readParameters(String value) {

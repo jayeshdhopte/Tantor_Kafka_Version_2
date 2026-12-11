@@ -20,6 +20,14 @@ public class ManifestService {
     }
 
     public ManifestDto build(Artifact a, Map<String, String> attributes) {
+        String format = a.getPackageFormat();
+        Map<String, String> merged = new java.util.LinkedHashMap<>();
+        if (attributes != null) {
+            merged.putAll(attributes);
+        }
+        if (format != null && !format.isBlank()) {
+            merged.putIfAbsent("package_format", format);
+        }
         return new ManifestDto(
                 ManifestDto.CURRENT_SCHEMA_VERSION,
                 a.getServiceType(),
@@ -27,12 +35,13 @@ public class ManifestService {
                 a.getVersion(),
                 null,
                 a.getFileName(),
+                format,
                 a.getFileSizeBytes(),
                 a.getChecksumSha256(),
                 a.getChecksumMd5(),
                 a.getContentType(),
                 a.getCreatedAt(),
-                attributes == null ? Map.of() : attributes
+                java.util.Collections.unmodifiableMap(merged)
         );
     }
 
@@ -46,7 +55,26 @@ public class ManifestService {
 
     public ManifestDto fromJson(String json) {
         try {
-            return objectMapper.readValue(json, ManifestDto.class);
+            ManifestDto parsed = objectMapper.readValue(json, ManifestDto.class);
+            if ((parsed.packageFormat() == null || parsed.packageFormat().isBlank())
+                    && parsed.effectivePackageFormat() != null) {
+                return new ManifestDto(
+                        parsed.schemaVersion(),
+                        parsed.serviceType(),
+                        parsed.name(),
+                        parsed.version(),
+                        parsed.classifier(),
+                        parsed.fileName(),
+                        parsed.effectivePackageFormat(),
+                        parsed.sizeBytes(),
+                        parsed.sha256(),
+                        parsed.md5(),
+                        parsed.contentType(),
+                        parsed.createdAt(),
+                        parsed.attributes()
+                );
+            }
+            return parsed;
         } catch (JsonProcessingException e) {
             throw new StorageException("Failed to parse manifest", e);
         }

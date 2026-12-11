@@ -78,6 +78,15 @@ class JavaUpgradeRollingPolicyTest {
         var plan=policy.begin(clusterId,List.of("a"));
         assertThatThrownBy(()->policy.next(plan,List.of(step("a",1)))).hasMessageContaining("controller majority");
     }
+    @Test void confirmedSingleHostRecoveryAllowsInterruptionButStillChecksIdentity() {
+        host("one","broker_controller",101);observe(live(101,true,101));
+        var original=policy.begin(clusterId,List.of("one"));
+        assertThatThrownBy(()->policy.next(original,List.of(step("one",1)))).hasMessageContaining("controller majority");
+        var confirmed=new JavaUpgradeRollingPolicy.Plan(original.clusterId(),original.kafkaClusterId(),original.controllers(),original.voters(),true);
+        assertThat(policy.next(confirmed,List.of(step("one",1))).getTargetId()).isEqualTo("one");
+        observe(new JavaUpgradeRollingPolicy.Observation("different-cluster",quorum(101,true,101)));
+        assertThatThrownBy(()->policy.next(confirmed,List.of(step("one",1)))).hasMessageContaining("identity");
+    }
     @Test void missingOrChangedControllerMappingIsRejected() {
         host("a","controller",null);
         assertThatThrownBy(()->policy.begin(clusterId,List.of("a"))).hasMessageContaining("identity unavailable");

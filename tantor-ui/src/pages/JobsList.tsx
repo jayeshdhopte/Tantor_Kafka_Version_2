@@ -11,6 +11,7 @@ type Job = {
   payload?: string | { clusterName?: string };
   requestedBy?: string;
   status: string;
+  progress?: string | { verificationPending?: boolean };
   startTime: string;
   endTime: string;
   createdAt: string;
@@ -21,6 +22,11 @@ export function JobsList() {
   const [loading, setLoading] = useState(true); // tracks initial load
   const [refreshing, setRefreshing] = useState(false); // tracks manual/auto refreshes
   const navigate = useNavigate();
+  const verificationPending = (job: Job): boolean => {
+    if (job.type !== 'JAVA_UPGRADE' || job.status !== 'PARTIAL_SUCCESS') return false;
+    try { return (typeof job.progress === 'string' ? JSON.parse(job.progress) : job.progress)?.verificationPending === true; }
+    catch { return false; }
+  };
 
   const fetchJobs = useCallback(async (isManual = false) => {
     if (isManual) {
@@ -115,7 +121,7 @@ export function JobsList() {
                   </td>
                   <td>
                     <div className={`status-pill ${getStatusClass(job.status)}`}>
-                      {formatStatus(job.status)}
+                      {verificationPending(job) ? 'Verification pending' : formatStatus(job.status)}
                     </div>
                   </td>
                   <td>{formatIstDateTime(job.startTime, 'N/A')}</td>

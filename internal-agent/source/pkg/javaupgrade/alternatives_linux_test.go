@@ -33,6 +33,12 @@ func TestRealAlternativesPrivateRegistry(t *testing.T) {
 				}
 			}
 			invoke := func(args ...string) (string, error) {
+				for _, arg := range args {
+					if strings.HasPrefix(arg, "/usr/") || strings.HasPrefix(arg, "/etc/") {
+						return "", fmt.Errorf("test refuses host path: %s", arg)
+					}
+				}
+
 				cmd := exec.Command(tool, append([]string{"--altdir", altDir, "--admindir", adminDir}, args...)...)
 				cmd.Env = append(os.Environ(), "LC_ALL=C")
 				out, err := cmd.CombinedOutput()
@@ -62,7 +68,14 @@ func TestRealAlternativesPrivateRegistry(t *testing.T) {
 			}
 			run := javaRunner(func(_ context.Context, cmd string, args ...string) (string, error) {
 				if cmd == "env" && len(args) >= 4 && args[1] == "update-alternatives" {
-					out, err := invoke(args[2:]...)
+					privateArgs := append([]string{}, args[2:]...)
+					if privateArgs[0] == "--install" {
+						if privateArgs[1] != "/usr/bin/java" {
+							return "", fmt.Errorf("unexpected master")
+						}
+						privateArgs[1] = master
+					}
+					out, err := invoke(privateArgs...)
 					return strings.ReplaceAll(out, "Link: "+master, "Link: /usr/bin/java"), err
 				}
 				if cmd == "readlink" {
@@ -85,6 +98,25 @@ func TestRealAlternativesPrivateRegistry(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := saved.restore(context.Background(), run, "/etc/alternatives/java", selected); err != nil {
+				t.Fatal(err)
+			}
+			// Register a separate new installation; switch without changing the
+			// original executable, then remove only our registration on rollback.
+			newBinary := filepath.Join(dir, "jdk-new", "bin", "java")
+			if err := os.MkdirAll(filepath.Dir(newBinary), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(newBinary, []byte("new fixture"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			chosen, err := saved.selectTarget(context.Background(), run, newBinary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = chosen.verify(context.Background(), run, "/etc/alternatives/java", newBinary); err != nil {
+				t.Fatal(err)
+			}
+			if err = saved.restore(context.Background(), run, "/etc/alternatives/java", selected); err != nil {
 				t.Fatal(err)
 			}
 			out, err := invoke("--query", "java")

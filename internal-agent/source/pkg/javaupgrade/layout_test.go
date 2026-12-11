@@ -27,7 +27,7 @@ func TestRewriteExistingServiceJavaPreservesOtherSettings(t *testing.T) {
 }
 
 func TestCustomServiceJavaFailsBeforeMutation(t *testing.T) {
-	for _, line := range []string{"EnvironmentFile=/etc/custom-java.env", "ExecStart=/custom/jdk/bin/java -jar kafka.jar", "Environment=JAVA_HOME=/old \\"} {
+	for _, line := range []string{"ExecStart=/custom/jdk/bin/java -jar kafka.jar", "Environment=JAVA_HOME=/old \\"} {
 		if _, e := rewriteServiceJava("[Service]\n"+line, "/target/jdk"); e == nil {
 			t.Fatalf("unsafe layout accepted: %s", line)
 		}

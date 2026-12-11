@@ -4,8 +4,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.translab.tantor.artifact.config.StorageProperties;
 import io.translab.tantor.artifact.domain.Artifact;
 import io.translab.tantor.artifact.domain.ArtifactStatus;
+import io.translab.tantor.artifact.domain.PackageFormat;
 import io.translab.tantor.artifact.dto.BundleManifest;
 import io.translab.tantor.artifact.dto.ManifestDto;
+import io.translab.tantor.artifact.exception.PackageValidationException;
 import io.translab.tantor.artifact.exception.StorageException;
 import io.translab.tantor.artifact.exception.UploadLimitExceededException;
 import io.translab.tantor.artifact.repository.ArtifactJpaRepository;
@@ -164,6 +166,21 @@ public class AirGapBundleService {
                     manifestPath, manifest.fileName());
             return 0;
         }
+        java.util.Map<String, String> attrs = new java.util.LinkedHashMap<>();
+        if (manifest.attributes() != null) {
+            attrs.putAll(manifest.attributes());
+        }
+        String format = manifest.effectivePackageFormat();
+        if (format != null && !format.isBlank()) {
+            PackageFormat parsed = PackageFormat.parse(format)
+                    .orElseThrow(() -> new PackageValidationException("Unsupported manifest package format: " + format));
+            PackageFormat inferred = PackageFormat.fromFileName(manifest.fileName()).orElse(null);
+            if (inferred != null && parsed != inferred) {
+                throw new PackageValidationException(
+                        "Manifest package format " + parsed.name() + " conflicts with binary filename " + manifest.fileName());
+            }
+            attrs.put("package_format", parsed.name());
+        }
         ArtifactService.UploadCommand cmd = new ArtifactService.UploadCommand(
                 manifest.serviceType(),
                 manifest.name(),
@@ -174,7 +191,7 @@ public class AirGapBundleService {
                 manifest.contentType(),
                 "Imported from air-gap bundle",
                 manifest.sha256(),       // declared checksum -> re-verified on ingest
-                manifest.attributes(),
+                java.util.Collections.unmodifiableMap(attrs),
                 true,                    // overwrite on import
                 "airgap-import");
         try (InputStream bin = Files.newInputStream(binary)) {

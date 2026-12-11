@@ -1,0 +1,10 @@
+.java-upgrade-preview { margin-top: 1.5rem; padding: 1.25rem; border: 1px solid #ded5ec; border-radius: 12px; background: #faf8fd; color: #30334b; }
+.java-upgrade-preview article { margin-top: 1rem; padding: 1rem; background: white; border: 1px solid #e4dfeb; border-radius: 8px; }
+.java-upgrade-preview h3, .java-upgrade-preview h4, .java-upgrade-preview h5 { color: #43176b; margin: 0 0 .6rem; }
+.java-upgrade-preview h5 { font-size: 1rem; margin-top: 1rem; }
+.java-upgrade-preview li { margin-bottom: .5rem; overflow-wrap: anywhere; }
+.java-upgrade-preview ul { padding-left: 1.25rem; margin: .5rem 0 .75rem; }
+.java-upgrade-preview code { display: block; font-size: .85em; overflow-wrap: anywhere; }
+.java-upgrade-confirm { display: flex; gap: .6rem; align-items: flex-start; margin-top: 1rem; }
+.java-upgrade-confirm input { flex: 0 0 auto; margin-top: .25rem; }
+.java-upgrade-preview + .cluster-action-footer { gap: .75rem; flex-wrap: wrap; }

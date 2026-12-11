@@ -412,6 +412,21 @@ public class JobService {
     }
 
     @Transactional
+    public void recordJavaRestartBaseline(UUID stepId, List<Map<String,Object>> states) {
+        JobStep step=getStep(stepId);
+        if(step.getJob().getType()!=JobType.JAVA_UPGRADE || states.isEmpty())
+            throw new IllegalArgumentException("Java restart baseline requires a Java upgrade step and verified service states.");
+        try {
+            Map<String,Object> payload=objectMapper.readValue(step.getPayload(),new com.fasterxml.jackson.core.type.TypeReference<>(){});
+            payload.put("javaRestartBaseline",states);
+            step.setPayload(objectMapper.writeValueAsString(payload));
+            jobStepRepository.save(step);
+        } catch(com.fasterxml.jackson.core.JsonProcessingException failure) {
+            throw new IllegalArgumentException("Cannot persist Java restart baseline",failure);
+        }
+    }
+
+    @Transactional
     public void completeStep(UUID stepId, String output) {
         finishStep(stepId, JobStepStatus.SUCCESS, output);
     }
@@ -419,6 +434,13 @@ public class JobService {
     @Transactional
     public void failStep(UUID stepId, String output) {
         finishStep(stepId, JobStepStatus.FAILED, output);
+    }
+
+    @Transactional
+    public void awaitJavaVerification(UUID stepId, String output) {
+        if (getStep(stepId).getJob().getType() != JobType.JAVA_UPGRADE)
+            throw new IllegalArgumentException("Pending Java verification requires a Java upgrade step.");
+        finishStep(stepId, JobStepStatus.PENDING_VERIFICATION, output);
     }
 
     @Transactional
@@ -576,14 +598,19 @@ public class JobService {
                 .filter(step -> step.getStatus() == JobStepStatus.IN_PROGRESS)
                 .map(JobStep::getName)
                 .findFirst()
-                .orElse(completed == steps.size() && !steps.isEmpty() ? "All steps completed." : "Waiting for execution.");
+                .orElse(steps.stream().anyMatch(step -> step.getStatus() == JobStepStatus.PENDING_VERIFICATION)
+                        ? "Awaiting approved Kafka start and Java runtime/health verification."
+                        : completed == steps.size() && !steps.isEmpty() ? "All steps completed." : "Waiting for execution.");
         try {
             Job job = getJob(jobId);
-            job.setProgress(objectMapper.writeValueAsString(Map.of(
+            Map<String,Object> progress = new java.util.LinkedHashMap<>(Map.of(
                     "currentStep", completed,
                     "totalSteps", steps.size(),
                     "message", message
-            )));
+            ));
+            if(job.getType()==JobType.JAVA_UPGRADE)
+                progress.put("verificationPending",steps.stream().anyMatch(step -> step.getStatus() == JobStepStatus.PENDING_VERIFICATION));
+            job.setProgress(objectMapper.writeValueAsString(progress));
             jobRepository.save(job);
         } catch (Exception e) {
             throw new IllegalStateException("Failed to update job progress", e);

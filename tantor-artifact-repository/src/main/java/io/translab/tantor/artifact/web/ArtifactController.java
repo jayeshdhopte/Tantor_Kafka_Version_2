@@ -79,6 +79,7 @@ public class ArtifactController {
             @RequestParam(required = false) String contentType,
             @RequestParam(required = false) String description,
             @RequestParam(required = false) String sha256,
+            @RequestParam(required = false) String packageFormat,
             @RequestParam(required = false) String attributesJson,
             @RequestParam(defaultValue = "false") boolean overwrite,
             @RequestParam MultipartFile file,
@@ -90,6 +91,7 @@ public class ArtifactController {
         }
         String actor = currentUser(authorization);
         String fileName = file.getOriginalFilename();
+        Map<String, String> attributes = mergePackageFormatAttribute(parseAttributes(attributesJson), packageFormat);
         ArtifactService.UploadCommand cmd = new ArtifactService.UploadCommand(
                 serviceType,
                 name != null ? name : fileName,
@@ -100,7 +102,7 @@ public class ArtifactController {
                 contentType != null ? contentType : file.getContentType(),
                 description,
                 sha256,
-                parseAttributes(attributesJson),
+                attributes,
                 overwrite,
                 actor);
 
@@ -131,6 +133,7 @@ public class ArtifactController {
             @RequestParam(required = false) String contentType,
             @RequestParam(required = false) String description,
             @RequestParam(required = false) String sha256,
+            @RequestParam(required = false) String packageFormat,
             @RequestParam(required = false) String attributesJson,
             @RequestParam(defaultValue = "false") boolean overwrite,
             @RequestHeader(value = "Authorization", required = false) String authorization,
@@ -140,6 +143,7 @@ public class ArtifactController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
         String actor = currentUser(authorization);
+        Map<String, String> attributes = mergePackageFormatAttribute(parseAttributes(attributesJson), packageFormat);
         ArtifactService.UploadCommand cmd = new ArtifactService.UploadCommand(
                 serviceType,
                 name != null ? name : fileName,
@@ -150,7 +154,7 @@ public class ArtifactController {
                 contentType,
                 description,
                 sha256,
-                parseAttributes(attributesJson),
+                attributes,
                 overwrite,
                 actor);
 
@@ -255,11 +259,19 @@ public class ArtifactController {
     }
 
     private void auditUpload(Artifact saved, String actor, String ipAddress) {
+        Map<String, Object> details = new java.util.LinkedHashMap<>();
+        details.put("serviceType", saved.getServiceType().name());
+        details.put("version", saved.getVersion());
+        details.put("fileName", saved.getFileName());
+        if (saved.getPackageFormat() != null) {
+            details.put("packageFormat", saved.getPackageFormat());
+        }
+        details.put("status", saved.getStatus().name());
+        details.put("sha256", saved.getChecksumSha256());
+        details.put("size", saved.getFileSizeBytes());
         safeAudit(actor, "PACKAGE_UPLOADED", saved.getId().toString(),
                 saved.getStatus() == ArtifactStatus.FAILED ? "FAILED" : "SUCCESS", null,
-                Map.of("serviceType", saved.getServiceType().name(), "version", saved.getVersion(),
-                        "fileName", saved.getFileName(), "status", saved.getStatus().name(),
-                        "sha256", saved.getChecksumSha256(), "size", saved.getFileSizeBytes()),
+                details,
                 Map.of("validationStatus", saved.getStatus().name()), ipAddress);
     }
 
@@ -281,6 +293,15 @@ public class ArtifactController {
         } catch (IOException e) {
             throw new IllegalArgumentException("attributesJson is not valid JSON: " + e.getMessage());
         }
+    }
+
+    private static Map<String, String> mergePackageFormatAttribute(Map<String, String> base, String packageFormat) {
+        if (packageFormat == null || packageFormat.isBlank()) {
+            return base;
+        }
+        Map<String, String> merged = new java.util.LinkedHashMap<>(base);
+        merged.put("package_format", packageFormat.trim());
+        return java.util.Collections.unmodifiableMap(merged);
     }
 
     private String currentUser(String authorization) {

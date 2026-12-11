@@ -5,9 +5,11 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 
 import java.time.OffsetDateTime;
 import java.util.UUID;
@@ -95,10 +97,30 @@ public class Artifact {
 
     @Column(name="task_id") private UUID taskId;
     @Column(name="executor") private String executor;
+    @Transient
+    private String packageFormat;
     public UUID getTaskId(){return taskId;}
     public void setTaskId(UUID value){taskId=value;}
     public String getExecutor(){return executor;}
     public void setExecutor(String value){executor=value;}
+
+    public String getPackageFormat() {
+        if (packageFormat != null && !packageFormat.isBlank()) {
+            return packageFormat;
+        }
+        return PackageFormat.inferName(serviceType, fileName);
+    }
+
+    public void setPackageFormat(String packageFormat) {
+        this.packageFormat = packageFormat;
+    }
+
+    @PostLoad
+    void onLoad() {
+        if (packageFormat == null || packageFormat.isBlank()) {
+            packageFormat = PackageFormat.inferName(serviceType, fileName);
+        }
+    }
 
     @PrePersist
     void onCreate() {

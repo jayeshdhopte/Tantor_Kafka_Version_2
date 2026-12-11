@@ -59,7 +59,7 @@ func javaTargetParameters(cfg RuntimeConfig, r DiscoveredCluster, records []Disc
 	if err := validateDiscoveredService(t.Parameters["service_name"], r); err != nil {
 		return nil, err
 	}
-	if _, err := javaupgrade.ArchivePath(t.Parameters["parcel_dir"], t.Parameters["artifact_id"]); err != nil {
+	if _, err := javaupgrade.ResolveArchiveSpec(t.Parameters["parcel_dir"], t.Parameters["artifact_id"], t.Parameters["file_name"], t.Parameters["package_format"]); err != nil {
 		return nil, err
 	}
 	if !regexp.MustCompile(`^[a-fA-F0-9]{64}$`).MatchString(t.Parameters["checksum"]) {
@@ -76,7 +76,11 @@ func runExternalJavaTask(ctx context.Context, cfg RuntimeConfig, r DiscoveredClu
 	if err != nil {
 		return "", err
 	}
-	archive, _ := javaupgrade.ArchivePath(p["parcel_dir"], p["artifact_id"])
+	spec, specErr := javaupgrade.ResolveArchiveSpec(p["parcel_dir"], p["artifact_id"], p["file_name"], p["package_format"])
+	if specErr != nil {
+		return "", specErr
+	}
+	archive := spec.Path
 	if t.Command == "REMOVE_JAVA" {
 		if err := os.Remove(archive); err != nil && !os.IsNotExist(err) {
 			return "", err
@@ -193,7 +197,11 @@ func executeExternalJavaStage(ctx context.Context, client *APIClient, cfg Runtim
 	if err != nil {
 		return fail(err)
 	}
-	archive, _ := javaupgrade.ArchivePath(p["parcel_dir"], p["artifact_id"])
+	spec, specErr := javaupgrade.ResolveArchiveSpec(p["parcel_dir"], p["artifact_id"], p["file_name"], p["package_format"])
+	if specErr != nil {
+		return fail(specErr)
+	}
+	archive := spec.Path
 	directory := filepath.Dir(archive)
 	if err = os.MkdirAll(directory, 0755); err != nil {
 		return fail(err)
@@ -243,7 +251,7 @@ func executeExternalJavaStage(ctx context.Context, client *APIClient, cfg Runtim
 	if err = file.Close(); err != nil {
 		return fail(err)
 	}
-	if err = javaupgrade.InspectArchive(file.Name(), p["target_version"]); err != nil {
+	if err = javaupgrade.ValidateStagedPackage(file.Name(), spec.Format, p["target_version"]); err != nil {
 		return fail(err)
 	}
 	if err = os.Rename(file.Name(), archive); err != nil {

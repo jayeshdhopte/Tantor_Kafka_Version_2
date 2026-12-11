@@ -14,6 +14,7 @@ import (
 	"io.translab/tantor-agent/pkg/api"
 	"io.translab/tantor-agent/pkg/artifactwork"
 	"io.translab/tantor-agent/pkg/checksum"
+	"io.translab/tantor-agent/pkg/javaupgrade"
 )
 
 const defaultParcelDir = "/srv/apps/tantor/parcels"
@@ -38,6 +39,14 @@ func (d *Deployer) Distribute(ctx context.Context, t *api.Task) (output string, 
 	if err := validateParcelMeta(&meta); err != nil {
 		return logs.String(), err
 	}
+	var javaSpec javaupgrade.ArchiveSpec
+	if meta.ServiceType == "java" {
+		var specErr error
+		javaSpec, specErr = javaupgrade.ResolveArchiveSpec(meta.BaseDir, meta.ArtifactID, meta.FileName, meta.PackageFormat)
+		if specErr != nil {
+			return logs.String(), specErr
+		}
+	}
 	log("Starting parcel distribution for %s %s", meta.ServiceType, meta.Version)
 
 	if t.ArtifactURL == "" {
@@ -56,8 +65,12 @@ func (d *Deployer) Distribute(ctx context.Context, t *api.Task) (output string, 
 			output += "\n[WARN] Parcel transfer staging cleanup failed: " + err.Error()
 		}
 	}()
-	downloadPath := filepath.Join(workspace.Dir(), fmt.Sprintf("parcel_%s_%s.tgz", meta.ServiceType, meta.Version))
-	log("Downloading parcel %s to %s", meta.ArtifactID, downloadPath)
+	downloadName := fmt.Sprintf("parcel_%s_%s.tgz", meta.ServiceType, meta.Version)
+	if meta.ServiceType == "java" {
+		downloadName = javaSpec.FileName
+	}
+	downloadPath := filepath.Join(workspace.Dir(), downloadName)
+	log("Downloading parcel %s (%s) to %s", meta.ArtifactID, downloadName, downloadPath)
 	downloadedChecksum, err := d.client.DownloadArtifact(t.ArtifactURL, downloadPath)
 	if err != nil {
 		return logs.String(), fmt.Errorf("failed to download parcel: %w", err)
@@ -75,16 +88,33 @@ func (d *Deployer) Distribute(ctx context.Context, t *api.Task) (output string, 
 		log("Checksum verified successfully")
 	}
 
+	if meta.ServiceType == "java" {
+		stagedVersion := ""
+		if javaSpec.Format == javaupgrade.PackageFormatRPM {
+			stagedVersion = meta.Version
+		}
+		if err := javaupgrade.ValidateStagedPackage(downloadPath, javaSpec.Format, stagedVersion); err != nil {
+			return logs.String(), fmt.Errorf("JDK package format validation failed: %w", err)
+		}
+		log("Verified JDK package format %s (%s)", javaSpec.Format, javaSpec.FileName)
+	}
+
 	if err := d.prepareBaseDirs(ctx, meta); err != nil {
 		return logs.String(), err
 	}
 
 	if meta.ServiceType == "java" {
-		destination := meta.javaArchivePath()
-		if _, stderr, err := d.exec.RunSudo(ctx, "install", "-m", "0644", "--", downloadPath, destination); err != nil {
-			return logs.String(), fmt.Errorf("failed to stage JDK archive: %w: %s", err, stderr)
+		destination := javaSpec.Path
+		tmpDest := filepath.Join(filepath.Dir(destination), fmt.Sprintf(".%s.tmp-%s", filepath.Base(destination), safeSegment(t.TaskID)))
+		if _, stderr, err := d.exec.RunSudo(ctx, "install", "-m", "0644", "--", downloadPath, tmpDest); err != nil {
+			_, _, _ = d.exec.RunSudo(ctx, "rm", "-f", "--", tmpDest)
+			return logs.String(), fmt.Errorf("failed to stage JDK package: %w: %s", err, stderr)
 		}
-		log("JDK archive staged at %s", destination)
+		if _, stderr, err := d.exec.RunSudo(ctx, "mv", "-f", "--", tmpDest, destination); err != nil {
+			_, _, _ = d.exec.RunSudo(ctx, "rm", "-f", "--", tmpDest)
+			return logs.String(), fmt.Errorf("failed to publish JDK package: %w: %s", err, stderr)
+		}
+		log("JDK package %s (%s) staged at %s", javaSpec.FileName, javaSpec.Format, destination)
 		return logs.String(), nil
 	}
 
@@ -210,10 +240,15 @@ func (d *Deployer) Remove(ctx context.Context, t *api.Task) (string, error) {
 	target := meta.InstallDir()
 	link := meta.ActiveLink()
 	if meta.ServiceType == "java" {
-		if _, stderr, err := d.exec.RunSudo(ctx, "rm", "-f", "--", meta.javaArchivePath()); err != nil {
-			return logs.String(), fmt.Errorf("failed to remove staged JDK archive: %w: %s", err, stderr)
+		removeTargets, err := meta.javaRemovePaths()
+		if err != nil {
+			return logs.String(), err
 		}
-		return "Removed staged JDK archive " + meta.ArtifactID, nil
+		args := append([]string{"-f", "--"}, removeTargets...)
+		if _, stderr, err := d.exec.RunSudo(ctx, "rm", args...); err != nil {
+			return logs.String(), fmt.Errorf("failed to remove staged JDK package: %w: %s", err, stderr)
+		}
+		return "Removed staged JDK package " + meta.ArtifactID, nil
 	}
 	archive := filepath.Join(meta.BaseDir, ".downloads", fmt.Sprintf("parcel_%s_%s.tgz", meta.ServiceType, meta.Version))
 	linkTarget, _, linkErr := d.exec.RunSudo(ctx, "readlink", "-f", "--", link)
@@ -249,18 +284,27 @@ func validateParcelMeta(meta *parcelMetadata) error {
 }
 
 type parcelMetadata struct {
-	ArtifactID  string
-	ServiceType string
-	Version     string
-	BaseDir     string
+	ArtifactID    string
+	ServiceType   string
+	Version       string
+	BaseDir       string
+	FileName      string
+	PackageFormat string
 }
 
 func (m parcelMetadata) InstallDir() string {
 	return filepath.Join(m.BaseDir, m.ServiceType, m.Version)
 }
 
-func (m parcelMetadata) javaArchivePath() string {
-	return filepath.Join(m.BaseDir, ".downloads", "java-"+m.ArtifactID+".tar.gz")
+func (m parcelMetadata) javaRemovePaths() ([]string, error) {
+	if strings.TrimSpace(m.FileName) != "" || strings.TrimSpace(m.PackageFormat) != "" {
+		spec, err := javaupgrade.ResolveArchiveSpec(m.BaseDir, m.ArtifactID, m.FileName, m.PackageFormat)
+		if err != nil {
+			return nil, err
+		}
+		return []string{spec.Path}, nil
+	}
+	return javaupgrade.LegacyRemovePaths(m.BaseDir, m.ArtifactID)
 }
 
 func (m parcelMetadata) ActiveLink() string {
@@ -269,10 +313,12 @@ func (m parcelMetadata) ActiveLink() string {
 
 func parcelMeta(t *api.Task) parcelMetadata {
 	return parcelMetadata{
-		ArtifactID:  safeSegment(firstNonEmpty(t.Parameters["artifact_id"], t.TaskID)),
-		ServiceType: safeSegment(strings.ToLower(firstNonEmpty(t.Parameters["service_type"], "kafka"))),
-		Version:     safeSegment(firstNonEmpty(t.Parameters["version"], "unknown")),
-		BaseDir:     firstNonEmpty(t.Parameters["parcel_dir"], defaultParcelDir),
+		ArtifactID:    safeSegment(firstNonEmpty(t.Parameters["artifact_id"], t.TaskID)),
+		ServiceType:   safeSegment(strings.ToLower(firstNonEmpty(t.Parameters["service_type"], "kafka"))),
+		Version:       safeSegment(firstNonEmpty(t.Parameters["version"], "unknown")),
+		BaseDir:       firstNonEmpty(t.Parameters["parcel_dir"], defaultParcelDir),
+		FileName:      strings.TrimSpace(t.Parameters["file_name"]),
+		PackageFormat: strings.TrimSpace(t.Parameters["package_format"]),
 	}
 }
 

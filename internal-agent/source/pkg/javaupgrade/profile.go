@@ -38,7 +38,7 @@ func captureJavaProfileContext(ctx context.Context, run javaRunner, path string)
 	}
 	p.existed = true
 	home := regexp.MustCompile(`^export JAVA_HOME=(?:/[A-Za-z0-9_./+-]+|"/[A-Za-z0-9_./+-]+")$`)
-	var homeCount, pathCount int
+	var homeCount, pathCount, jreCount int
 	for _, line := range strings.Split(string(p.original), "\n") {
 		line = strings.TrimSpace(line)
 		switch {
@@ -46,13 +46,22 @@ func captureJavaProfileContext(ctx context.Context, run javaRunner, path string)
 		case home.MatchString(line):
 			homeCount++
 			p.home = strings.Trim(strings.TrimPrefix(line, "export JAVA_HOME="), "\"")
-		case line == `export PATH=$JAVA_HOME/bin:$PATH` || line == `export PATH="$JAVA_HOME/bin:$PATH"`:
+		case home.MatchString(strings.Replace(line, "export JRE_HOME=", "export JAVA_HOME=", 1)) && strings.HasPrefix(line, "export JRE_HOME="):
+			jreCount++
+		case strings.HasPrefix(line, "export PATH="):
+			value, _, e := environmentValue(strings.TrimPrefix(line, "export PATH="))
+			if e != nil {
+				return p, e
+			}
+			if _, e = alignJavaPath(value, p.home); e != nil {
+				return p, e
+			}
 			pathCount++
 		default:
 			return p, fmt.Errorf("custom Java profile requires manual review: %s", path)
 		}
 	}
-	if homeCount != 1 || pathCount != 1 {
+	if homeCount != 1 || pathCount != 1 || jreCount > 1 {
 		return p, fmt.Errorf("ambiguous Java profile requires manual review: %s", path)
 	}
 	return p, nil
@@ -64,13 +73,11 @@ func (p javaProfile) apply(ctx context.Context, run func(context.Context, string
 	}
 	data := []byte(fmt.Sprintf("export JAVA_HOME=\"%s\"\nexport PATH=\"$JAVA_HOME/bin:$PATH\"\n", jdk))
 	if p.existed {
-		lines := strings.Split(string(p.original), "\n")
-		for i, line := range lines {
-			if strings.HasPrefix(strings.TrimSpace(line), "export JAVA_HOME=") {
-				lines[i] = fmt.Sprintf("export JAVA_HOME=\"%s\"", jdk)
-			}
+		updated, err := rewriteJavaEnvironment(string(p.original), jdk)
+		if err != nil {
+			return err
 		}
-		data = []byte(strings.Join(lines, "\n"))
+		data = []byte(updated)
 	}
 	return writeCapturedJavaFile(ctx, run, p.path, data, p.metadata)
 }

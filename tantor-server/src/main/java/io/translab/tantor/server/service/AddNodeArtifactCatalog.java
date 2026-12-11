@@ -14,7 +14,11 @@ import java.util.*;
 public class AddNodeArtifactCatalog {
     private final ArtifactRepositoryProperties properties;
     private final ObjectMapper mapper;
-    public record Artifact(String id, String version, String checksum) {}
+    public record Artifact(String id, String version, String checksum, String fileName, String packageFormat) {
+        public Artifact(String id, String version, String checksum) {
+            this(id, version, checksum, null, null);
+        }
+    }
 
     public Artifact resolve(String version, String pinnedId) {
         return resolveType("KAFKA",version,pinnedId);
@@ -38,12 +42,36 @@ public class AddNodeArtifactCatalog {
                 if (type.equals(row.path("serviceType").asText()) && "AVAILABLE".equals(row.path("status").asText())
                         && (version==null||Objects.equals(version, row.path("version").asText())) && hash.matches("(?i)[a-f0-9]{64}")
                         && (pinnedId == null || pinnedId.isBlank() || pinnedId.equals(row.path("id").asText()))) {
-                    matches.add(new Artifact(row.path("id").asText(), row.path("version").asText(), hash.toLowerCase(Locale.ROOT)));
+                    String fileName = firstNonBlank(row.path("fileName").asText(null), row.path("filename").asText(null));
+                    String declaredFormat = firstNonBlank(row.path("packageFormat").asText(null), row.path("package_format").asText(null));
+                    String resolvedFileName = fileName;
+                    String resolvedFormat = declaredFormat;
+                    if ("JAVA".equals(type)) {
+                        var resolved = JavaPackageFormat.resolveForJava(declaredFormat, null, fileName, null);
+                        resolvedFileName = resolved.fileName();
+                        resolvedFormat = resolved.packageFormat();
+                    }
+                    matches.add(new Artifact(
+                            row.path("id").asText(),
+                            row.path("version").asText(),
+                            hash.toLowerCase(Locale.ROOT),
+                            resolvedFileName,
+                            resolvedFormat));
                 }
             }
             if (matches.size() != 1) throw new IllegalStateException("A unique available " + type + " artifact with SHA-256 must match the requested version.");
             return matches.getFirst();
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException("Artifact observation interrupted.", e); }
         catch (java.io.IOException e) { throw new IllegalStateException("Artifact metadata could not be read.", e); }
+    }
+
+    private static String firstNonBlank(String primary, String fallback) {
+        if (primary != null && !primary.isBlank()) {
+            return primary.trim();
+        }
+        if (fallback != null && !fallback.isBlank()) {
+            return fallback.trim();
+        }
+        return null;
     }
 }

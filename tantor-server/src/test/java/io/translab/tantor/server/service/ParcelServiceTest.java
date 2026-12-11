@@ -99,6 +99,79 @@ class ParcelServiceTest {
         assertThat(task.getValue().getChecksum()).isEqualTo(approvedChecksum);
     }
 
+    @Test
+    void distributesRpmAndTarGzWithPreservedExtensionAndPackageFormat() throws Exception {
+        Fixture rpmFixture = new Fixture("ONLINE", "ONLINE");
+        String approvedChecksum = "c".repeat(64);
+        when(rpmFixture.artifactCatalog.resolveType("JAVA", "21.0.13", rpmFixture.artifactId.toString()))
+                .thenReturn(new AddNodeArtifactCatalog.Artifact(
+                        rpmFixture.artifactId.toString(), "21.0.13", approvedChecksum,
+                        "temurin-21-jdk-21.0.13-1.x86_64.rpm", "RPM"));
+
+        var rpmRequest = rpmFixture.request();
+        rpmRequest.setServiceType("JAVA");
+        rpmRequest.setVersion("21.0.13");
+        rpmRequest.setFileName("temurin-21-jdk-21.0.13-1.x86_64.rpm");
+        HostParcel rpmParcel = rpmFixture.service.distribute(rpmFixture.artifactId, rpmRequest).getFirst();
+
+        assertThat(rpmParcel.getFileName()).isEqualTo("temurin-21-jdk-21.0.13-1.x86_64.rpm");
+        assertThat(rpmParcel.getPackageFormat()).isEqualTo("RPM");
+
+        var taskCaptor = org.mockito.ArgumentCaptor.forClass(Task.class);
+        verify(rpmFixture.taskRepository).save(taskCaptor.capture());
+        var params = new ObjectMapper().readTree(taskCaptor.getValue().getParameters());
+        assertThat(params.get("file_name").asText()).isEqualTo("temurin-21-jdk-21.0.13-1.x86_64.rpm");
+        assertThat(params.get("package_format").asText()).isEqualTo("RPM");
+        assertThat(params.get("file_name").asText()).doesNotEndWith(".tar.gz");
+
+        Fixture tarFixture = new Fixture("ONLINE", "ONLINE");
+        when(tarFixture.artifactCatalog.resolveType("JAVA", "21.0.13", tarFixture.artifactId.toString()))
+                .thenReturn(new AddNodeArtifactCatalog.Artifact(
+                        tarFixture.artifactId.toString(), "21.0.13", approvedChecksum,
+                        "OpenJDK21U-jdk_x64_linux_21.0.13.tar.gz", "TAR_GZ"));
+        var tarRequest = tarFixture.request();
+        tarRequest.setServiceType("JAVA");
+        tarRequest.setVersion("21.0.13");
+        tarRequest.setFileName("OpenJDK21U-jdk_x64_linux_21.0.13.tar.gz");
+        HostParcel tarParcel = tarFixture.service.distribute(tarFixture.artifactId, tarRequest).getFirst();
+
+        assertThat(tarParcel.getFileName()).isEqualTo("OpenJDK21U-jdk_x64_linux_21.0.13.tar.gz");
+        assertThat(tarParcel.getPackageFormat()).isEqualTo("TAR_GZ");
+        var tarCaptor = org.mockito.ArgumentCaptor.forClass(Task.class);
+        verify(tarFixture.taskRepository).save(tarCaptor.capture());
+        var tarParams = new ObjectMapper().readTree(tarCaptor.getValue().getParameters());
+        assertThat(tarParams.get("file_name").asText()).isEqualTo("OpenJDK21U-jdk_x64_linux_21.0.13.tar.gz");
+        assertThat(tarParams.get("package_format").asText()).isEqualTo("TAR_GZ");
+    }
+
+    @Test
+    void rejectsInconsistentFormatMetadataDuringJavaDistribution() {
+        Fixture fixture = new Fixture("ONLINE", "ONLINE");
+        when(fixture.artifactCatalog.resolveType("JAVA", "21.0.13", fixture.artifactId.toString()))
+                .thenReturn(new AddNodeArtifactCatalog.Artifact(
+                        fixture.artifactId.toString(), "21.0.13", "d".repeat(64),
+                        "temurin-21-jdk.rpm", "RPM"));
+
+        var mismatch = fixture.request();
+        mismatch.setServiceType("JAVA");
+        mismatch.setVersion("21.0.13");
+        mismatch.setFileName("temurin-21-jdk.tar.gz");
+
+        assertThatThrownBy(() -> fixture.service.distribute(fixture.artifactId, mismatch))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("conflicts");
+
+        var badFmt = fixture.request();
+        badFmt.setServiceType("JAVA");
+        badFmt.setVersion("21.0.13");
+        badFmt.setFileName("temurin-21-jdk.rpm");
+        badFmt.setPackageFormat("TAR_GZ");
+
+        assertThatThrownBy(() -> fixture.service.distribute(fixture.artifactId, badFmt))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("differs");
+    }
+
     private static final class Fixture {
         private final UUID artifactId = UUID.randomUUID();
         private final String hostId = "occupied-host";

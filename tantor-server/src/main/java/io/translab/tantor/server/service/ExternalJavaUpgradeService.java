@@ -21,6 +21,13 @@ public class ExternalJavaUpgradeService {
  private final JobService jobs;
 
  public boolean external(UUID id) { return management.external(id); }
+ public String agentVersion(String target){return management.agentVersion(target);}
+ public UUID enqueueParameters(UUID cluster,String target,com.fasterxml.jackson.databind.JsonNode parameters){
+  requireTarget(cluster,target,true);
+  Map<String,Object> p=new LinkedHashMap<>();parameters.fields().forEachRemaining(e->p.put(e.getKey(),e.getValue().isTextual()?e.getValue().asText():e.getValue().toString()));
+  if("true".equals(p.get("cross_host_rollback")))requireCrossHostRecovery(cluster,target);
+  return management.enqueue(cluster,target,"JAVA_UPGRADE",p);
+ }
  public void requireCrossHostRecovery(UUID cluster,String target) {
   requireTarget(cluster,target,true);
   if(!Objects.toString(management.agentVersion(target),"").contains(".java-crossrollback.1"))
@@ -100,7 +107,7 @@ public class ExternalJavaUpgradeService {
       state.setId(rs.getObject("id",UUID.class)); state.setLastTaskId(state.getId());
       state.setHostId(String.valueOf(p.get("target_id"))); state.setArtifactId(UUID.fromString(String.valueOf(p.get("artifact_id"))));
       state.setServiceType("JAVA"); state.setVersion(String.valueOf(p.get("target_version"))); state.setChecksum(String.valueOf(p.get("checksum")));
-      state.setParcelDir(String.valueOf(p.get("parcel_dir"))); state.setFileName(Objects.toString(p.get("file_name"),"")); state.setHostIp(Objects.toString(p.get("target_hostname"),""));
+      state.setParcelDir(String.valueOf(p.get("parcel_dir"))); state.setFileName(Objects.toString(p.get("file_name"),"")); state.setPackageFormat(JavaPackageFormat.resolveForJava(Objects.toString(p.get("package_format"),null),null,state.getFileName(),null).packageFormat()); state.setHostIp(Objects.toString(p.get("target_hostname"),""));
       String command=rs.getString("command"),status=rs.getString("status");
       if(Set.of("PENDING","IN_PROGRESS").contains(status) && rs.getObject("deadline",OffsetDateTime.class).isBefore(OffsetDateTime.now())) status="FAILED";
       state.setStatus("SUCCESS".equals(status)?("STAGE_JAVA".equals(command)?"DISTRIBUTED":"REMOVED"):"FAILED".equals(status)?"FAILED":"STAGE_JAVA".equals(command)?"DISTRIBUTING":"REMOVING");
@@ -113,6 +120,7 @@ public class ExternalJavaUpgradeService {
  private List<HostParcel> parcelAction(String command,UUID artifact,ParcelService.ParcelActionRequest request) {
   if(!"JAVA".equalsIgnoreCase(request.getServiceType())) throw new IllegalArgumentException("External distribution supports Java JDK packages only.");
   var approved=catalog.resolveType("JAVA",request.getVersion(),artifact.toString());
+  var resolvedPackage=JavaPackageFormat.resolveForJava(approved.packageFormat(),request.getPackageFormat(),approved.fileName(),request.getFileName());
   List<HostParcel> result=new ArrayList<>();
   for(String target:new LinkedHashSet<>(request.getHostIds())) {
    var n=management.node(target);cluster(n.getClusterId());jobs.assertClusterMutable(n.getClusterId());requireTarget(n.getClusterId(),target,false);
@@ -123,9 +131,10 @@ public class ExternalJavaUpgradeService {
    if(command.equals("REMOVE_JAVA"))directory=previous.orElseThrow().getParcelDir();
    if(directory==null||directory.isBlank())directory="/srv/apps/tantor/parcels";
    if(!directory.matches("/(opt|var|data|srv|app|usr/lib/jvm|usr/java)(/[A-Za-z0-9_.+-]+)+")||directory.contains("/../"))throw new IllegalArgumentException("An approved absolute parcel directory is required.");
-   var p=new LinkedHashMap<String,Object>();p.put("artifact_id",artifact.toString());p.put("target_version",approved.version());p.put("checksum",approved.checksum());p.put("parcel_dir",directory);p.put("target_id",target);p.put("target_hostname",n.getHost());p.put("file_name",Objects.toString(request.getFileName(),""));
+   var p=new LinkedHashMap<String,Object>();p.put("artifact_id",artifact.toString());p.put("target_version",approved.version());p.put("checksum",approved.checksum());p.put("parcel_dir",directory);p.put("target_id",target);p.put("target_hostname",n.getHost());p.put("file_name",Objects.toString(resolvedPackage.fileName(),""));
+   if(resolvedPackage.packageFormat()!=null) p.put("package_format",resolvedPackage.packageFormat());
    UUID task=management.enqueue(n.getClusterId(),target,command,p);
-   var state=new HostParcel();state.setId(task);state.setLastTaskId(task);state.setHostId(target);state.setArtifactId(artifact);state.setServiceType("JAVA");state.setVersion(approved.version());state.setStatus(command.equals("STAGE_JAVA")?"DISTRIBUTING":"REMOVING");result.add(state);
+   var state=new HostParcel();state.setId(task);state.setLastTaskId(task);state.setHostId(target);state.setArtifactId(artifact);state.setServiceType("JAVA");state.setVersion(approved.version());state.setFileName(resolvedPackage.fileName());state.setPackageFormat(resolvedPackage.packageFormat());state.setStatus(command.equals("STAGE_JAVA")?"DISTRIBUTING":"REMOVING");result.add(state);
   }
   return result;
  }
@@ -136,6 +145,9 @@ public class ExternalJavaUpgradeService {
   var receipt=jdbc.queryForMap("select parameters from kf_external_kafka_tasks where id=?",state.getLastTaskId());
   var p=new LinkedHashMap<>(management.read(String.valueOf(receipt.get("parameters"))));
   if(!Objects.equals(p.get("kafka_cluster_id"),clusters.findById(cluster).orElseThrow().getKafkaClusterId())||!Objects.equals(p.get("agent_id"),n.getAgentId())||!Objects.equals(p.get("service_name"),n.getSystemdService())||!Objects.equals(p.get("config_path"),n.getConfigFile())||!Objects.equals(String.valueOf(p.get("node_id")),String.valueOf(n.getNodeId())))throw new IllegalArgumentException("External service identity changed since JDK distribution; refresh and distribute again.");
+  var resolved=JavaPackageFormat.resolveForJava(approved.packageFormat(),state.getPackageFormat(),approved.fileName(),state.getFileName());
+  if(resolved.fileName()!=null)p.put("file_name",resolved.fileName());
+  if(resolved.packageFormat()!=null)p.put("package_format",resolved.packageFormat());
   return p;
  }
  public UUID enqueue(UUID cluster,String target,UUID artifact,String version) {return management.enqueue(cluster,target,"JAVA_UPGRADE",prepare(cluster,target,artifact,version));}

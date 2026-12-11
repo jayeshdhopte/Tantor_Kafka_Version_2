@@ -16,7 +16,8 @@ public class JavaUpgradeRollingPolicy {
     private final ExternalJavaUpgradeService external;
 
     record Observation(String clusterId, QuorumInfo quorum) {}
-    public record Plan(UUID clusterId, String kafkaClusterId, Map<String,Set<Integer>> controllers, Set<Integer> voters) {
+    public record Plan(UUID clusterId, String kafkaClusterId, Map<String,Set<Integer>> controllers, Set<Integer> voters, boolean singleHostInterruption) {
+        public Plan(UUID clusterId,String kafkaClusterId,Map<String,Set<Integer>> controllers,Set<Integer> voters) { this(clusterId,kafkaClusterId,controllers,voters,false); }
         public Plan {
             var copy=new LinkedHashMap<String,Set<Integer>>();
             controllers.forEach((host,ids)->copy.put(host,Set.copyOf(ids)));
@@ -74,7 +75,7 @@ public class JavaUpgradeRollingPolicy {
                 .thenComparing(JobStep::getStepOrder)).orElseThrow();
         var stopping=plan.controllers().get(step.getTargetId());
         int majority=plan.voters().size()/2+1;
-        if(plan.voters().size()-stopping.size()<majority)throw new IllegalStateException("Upgrading this host would remove controller majority; next host blocked.");
+        if(!plan.singleHostInterruption() && plan.voters().size()-stopping.size()<majority)throw new IllegalStateException("Upgrading this host would remove controller majority; next host blocked.");
         return step;
     }
 

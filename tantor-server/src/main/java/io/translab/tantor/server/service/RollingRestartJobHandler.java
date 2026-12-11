@@ -84,6 +84,7 @@ public class RollingRestartJobHandler implements JobHandler {
         }).thenComparing(JobStep::getStepOrder));
         boolean recovery = steps.stream().anyMatch(step -> step.getStatus() != JobStepStatus.SUCCESS && step.getAgentTaskId() != null);
         if (!recovery) waitForHealth(clusterId, brokers, hosts, controllers, singleOverride, context, null, "PREFLIGHT");
+        final boolean includesControllers=controllers;
         for (JobStep step : steps) {
             if (step.getStatus() == JobStepStatus.SUCCESS) continue;
             var payload = readMap(step.getPayload());
@@ -94,6 +95,7 @@ public class RollingRestartJobHandler implements JobHandler {
             String display=String.valueOf(payload.get("role")).replace('_','/')+" node "+payload.get("nodeId")+" - "+RestartNodeDisplayService.label(payload);
             jobService.startStep(step.getId());
             try {
+                workflow().executeNode(new RollingRestartWorkflow.Scope(clusterId,brokers,hosts,includesControllers,singleOverride,true),policy(),context,step.getId(),step.getAgentTaskId()!=null,true,()-> {
                 boolean alreadyRestarted = false;
                 if (step.getAgentTaskId() != null) {
                     String prior = taskAwaiter.status(step.getAgentTaskId());
@@ -109,25 +111,18 @@ public class RollingRestartJobHandler implements JobHandler {
                                 alreadyRestarted = !Objects.equals(before.get("pid"), observed.get("pid"))
                                         || !Objects.equals(before.get("started"), observed.get("started"));
                             }
-                            if (!alreadyRestarted) waitForHealth(clusterId, brokers, hosts, controllers, singleOverride, context, step.getId(), "RECOVERY_PREFLIGHT");
+                            if (!alreadyRestarted) waitForHealth(clusterId, brokers, hosts, includesControllers, singleOverride, context, step.getId(), "RECOVERY_PREFLIGHT");
                         } else if (!List.of("inactive", "failed").contains(String.valueOf(observed.get("state"))))
                             throw new IllegalStateException("Kafka process has not settled: " + observed.get("state"));
                     }
                 }
                 if (!alreadyRestarted) {
-                    if (step.getAgentTaskId() == null) waitForHealth(clusterId, brokers, hosts, controllers, singleOverride, context, step.getId(), "BEFORE_RESTART");
                     UUID baselineTask = deploymentService.verifyKafkaService(clusterId, host, unit);
                     var baseline = probeState(context,step.getId(),"BASELINE",baselineTask);
                     boolean active = "active".equals(baseline.get("state"));
                     if (step.getAgentTaskId() == null && !active) throw new IllegalStateException("Kafka process must be active before starting a new restart.");
-                    if (active && !singleOverride && String.valueOf(payload.get("role")).contains("broker")) {
-                        try {
-                            healthService.assertBrokerCanStop(clusterId, ((Number) payload.get("nodeId")).intValue());
-                            evidence.check(context,step.getId(),"BEFORE_STOP","brokerCanStop","PASS",Map.of("nodeId",payload.get("nodeId")),null);
-                        } catch(RuntimeException failure) {
-                            evidence.check(context,step.getId(),"BEFORE_STOP","brokerCanStop","FAIL",Map.of("nodeId",payload.get("nodeId")),failure.getMessage());throw failure;
-                        }
-                    } else evidence.check(context,step.getId(),"BEFORE_STOP","brokerCanStop","SKIPPED",Map.of("singleHostOverride",singleOverride),"Not an active broker stop or single-host interruption confirmed");
+                    workflow().assertCanStop(context,step.getId(),clusterId,
+                            active && String.valueOf(payload.get("role")).contains("broker")?List.of(((Number)payload.get("nodeId")).intValue()):List.of(),singleOverride);
                     jobService.recordRollingRestartBaseline(step.getId(), baselineTask, baseline);
                     jobService.appendLog(job.getId(), "Restarting " + unit + " on " + display + "; waiting for service and cluster health before continuing.");
                     UUID task = restartDispatcher.dispatch(clusterId, host, unit, step.getId());
@@ -137,7 +132,8 @@ public class RollingRestartJobHandler implements JobHandler {
                 if (!"active".equals(verified.get("state"))) throw new IllegalStateException("Kafka service is not active: " + verified);
                 jobService.reportRollingRestartPhase(step.getId(), "Service active; verifying cluster health.");
                 jobService.appendLog(job.getId(), "Service active on " + display + "; verifying quorum, replicas, ISR and host health.");
-                waitForHealth(clusterId, brokers, hosts, controllers, singleOverride, context, step.getId(), "POST_RESTART");
+                return verified;
+                });
                 jobService.completeStep(step.getId(), "Service active; brokers, controller, replicas, ISR, lag and host health verified.");
             } catch (RuntimeException e) {
                 jobService.failStep(step.getId(), e.getMessage());
@@ -185,53 +181,11 @@ public class RollingRestartJobHandler implements JobHandler {
         }
     }
 
-    private void waitForHealth(UUID clusterId, int brokers, Set<String> hosts, boolean controllers, boolean singleOverride,
-            RollingRestartEvidenceService.Context context, UUID stepId, String phaseName) {
-        UUID jobId=context.jobId();
-        String reported = null;
-        Instant deadline = Instant.now().plusSeconds(Math.max(1, healthTimeoutSeconds));
-        int stable = 0;
-        String reason = "Cluster health is not stable.";
-        while (Instant.now().isBefore(deadline)) {
-            var snapshot = healthService.inspect(clusterId, brokers, hosts);
-            var checks=new LinkedHashMap<>(snapshot.checks());
-            boolean healthy = snapshot.healthy();
-            reason = snapshot.failureReason();
-            if (healthy && controllers) {
-                try {
-                    var quorum = kafkaAdminService.getAdminClient(clusterId).describeMetadataQuorum().quorumInfo().get(15, TimeUnit.SECONDS);
-                    healthy = RollingRestartQuorumHealth.healthy(quorum, singleOverride);
-                    if (!healthy) reason = "Metadata quorum voters have not all caught up.";
-                    checks.put("quorum",new RollingRestartEvidenceService.Check(healthy?"PASS":"FAIL",Map.of(
-                            "leaderId",quorum.leaderId(),"highWatermark",quorum.highWatermark(),"voterCount",quorum.voters().size(),
-                            "singleHostOverride",singleOverride,"freshnessMillis",30000,
-                            "voters",quorum.voters().stream().map(v->Map.of("replicaId",v.replicaId(),"logEndOffset",v.logEndOffset(),
-                                    "lastFetchTimestamp",v.lastFetchTimestamp().orElse(-1L),"lastCaughtUpTimestamp",v.lastCaughtUpTimestamp().orElse(-1L))).toList()),healthy?null:reason));
-                } catch (InterruptedException e) {
-                    checks.put("quorum",new RollingRestartEvidenceService.Check("ERROR",Map.of(),"Quorum inspection interrupted"));
-                    evidence.sample(context,stepId,phaseName,checks);
-                    Thread.currentThread().interrupt(); throw new IllegalStateException("Quorum inspection interrupted", e);
-                } catch (Exception e) {
-                    healthy = false; reason = "Metadata quorum inspection failed: " + e.getMessage();
-                    checks.put("quorum",new RollingRestartEvidenceService.Check("ERROR",Map.of(),reason));
-                }
-            } else checks.put("quorum",new RollingRestartEvidenceService.Check(controllers?"UNKNOWN":"SKIPPED",Map.of(),controllers?"Base health failed; quorum not inspected":"No controller roles selected"));
-            stable = healthy ? stable + 1 : 0;
-            checks.put("stableSamples",new RollingRestartEvidenceService.Check(stable>=Math.max(1,stableSamples)?"PASS":"FAIL",
-                    Map.of("consecutiveHealthy",stable,"required",Math.max(1,stableSamples),"aggregateHealthy",healthy),healthy?null:reason));
-            evidence.sample(context,stepId,phaseName,checks);
-            if (stable >= Math.max(1, stableSamples)) return;
-            String phase = healthy ? "Waiting for the next stable cluster health sample." : "Waiting for cluster health: " + reason;
-            if (jobId != null && !phase.equals(reported)) {
-                jobService.appendLog(jobId, phase);
-                if(stepId!=null) jobService.reportRollingRestartPhase(stepId, phaseName.equals("POST_RESTART")?"Service active; "+phase:phase);
-                reported = phase;
-            }
-            try { Thread.sleep(Math.max(1, healthPollSeconds) * 1000); }
-            catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException("Health verification interrupted", e); }
-        }
-        evidence.check(context,stepId,phaseName+"_TIMEOUT","stableSamples","FAIL",Map.of("required",Math.max(1,stableSamples)),reason);
-        throw new IllegalStateException("Timed out waiting for stable cluster health: " + reason);
+    private RollingRestartWorkflow workflow() { return new RollingRestartWorkflow(healthService,kafkaAdminService,evidence,jobService); }
+    private RollingRestartWorkflow.Policy policy() { return new RollingRestartWorkflow.Policy(healthTimeoutSeconds,healthPollSeconds,stableSamples); }
+    private void waitForHealth(UUID clusterId,int brokers,Set<String> hosts,boolean controllers,boolean singleOverride,
+            RollingRestartEvidenceService.Context context,UUID stepId,String phaseName) {
+        workflow().awaitHealth(new RollingRestartWorkflow.Scope(clusterId,brokers,hosts,controllers,singleOverride,true),policy(),context,stepId,phaseName);
     }
 
     @Override public void rollback(Job job) { throw new IllegalStateException("Standalone rolling restart changes no configuration. Use Retry / Resume."); }

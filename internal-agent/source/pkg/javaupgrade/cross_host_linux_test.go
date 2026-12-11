@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"io.translab/tantor-agent/pkg/api"
@@ -66,12 +68,15 @@ func (f crossExecutor) RunSudo(c context.Context, cmd string, args ...string) (s
 }
 
 func crossFixture(t *testing.T) (crossExecutor, *api.Task) {
+	return crossFixtureNamedHome(t, "jdk")
+}
+func crossFixtureNamedHome(t *testing.T, homeName string) (crossExecutor, *api.Task) {
 	t.Helper()
 	if os.Geteuid() != 0 {
 		t.Skip("private root-owned recovery receipt fixture")
 	}
 	root := t.TempDir()
-	home := filepath.Join(root, "jdk")
+	home := filepath.Join(root, homeName)
 	units := filepath.Join(root, "units")
 	oldProfile, oldRoots := javaProfilePath, serviceUnitRoots
 	javaProfilePath = filepath.Join(root, "java.sh")
@@ -186,7 +191,7 @@ func TestCrossHostRecoveryRejectsDriftBeforeStopping(t *testing.T) {
 				data, _ = json.Marshal(r)
 				_ = os.WriteFile(file, data, 0600)
 			case "missing backup":
-				_ = os.Remove(filepath.Join(f.work, "previous-jdk", "bin", "java"))
+				_ = os.Remove(filepath.Join(f.originalHome, "bin", "java"))
 			}
 			before := len(f.calls)
 			if e := Run(context.Background(), f, &api.Task{Parameters: p}, &output); e == nil {
@@ -294,5 +299,128 @@ func TestCrossHostDiscoveredServiceRecoveryUsesSameBoundReceipt(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "JAVA_CROSS_ROLLBACK_VERIFIED "+task.TaskID) {
 		t.Fatal("external recovery did not verify")
+	}
+}
+
+func TestSeparateInstallationRejectsExistingDestination(t *testing.T) {
+	for _, symlink := range []bool{false, true} {
+		t.Run(fmt.Sprint(symlink), func(t *testing.T) {
+			f, task := crossFixture(t)
+			destination := filepath.Join(filepath.Dir(f.originalHome), "jdk-"+task.Parameters["target_version"]+"-"+task.Checksum[:12])
+			if symlink {
+				if err := os.Symlink(f.originalHome, destination); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Mkdir(destination, 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(destination, "sentinel"), []byte("keep"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, _ := os.Stat(filepath.Join(f.originalHome, "bin", "java"))
+			var output strings.Builder
+			err := Run(context.Background(), f, task, &output)
+			if err == nil || !strings.Contains(err.Error(), "existing paths are never overwritten") {
+				t.Fatalf("destination collision accepted: %v", err)
+			}
+			after, _ := os.Stat(filepath.Join(f.originalHome, "bin", "java"))
+			if !os.SameFile(before, after) || len(f.calls) != 0 || f.current != filepath.Join(f.originalHome, "bin", "java") {
+				t.Fatal("collision mutated original Java or services")
+			}
+			if !symlink {
+				b, e := os.ReadFile(filepath.Join(destination, "sentinel"))
+				if e != nil || string(b) != "keep" {
+					t.Fatal("destination overwritten")
+				}
+			}
+		})
+	}
+}
+
+// Snapshot content plus identity/ownership/mode of every original entry.
+// Access time is deliberately omitted: read-only verification may update atime.
+func originalJDKSnapshot(t *testing.T, home string) map[string]string {
+	t.Helper()
+	result := map[string]string{}
+	err := filepath.Walk(home, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, e := filepath.Rel(home, path)
+		if e != nil {
+			return e
+		}
+		stat := info.Sys().(*syscall.Stat_t)
+		value := fmt.Sprintf("%d:%d:%d:%d:%v:%d", stat.Dev, stat.Ino, stat.Uid, stat.Gid, info.Mode(), info.ModTime().UnixNano())
+		if info.Mode().IsRegular() {
+			data, e := os.ReadFile(path)
+			if e != nil {
+				return e
+			}
+			value += fmt.Sprintf(":%x", sha256.Sum256(data))
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			link, e := os.Readlink(path)
+			if e != nil {
+				return e
+			}
+			value += ":" + link
+		}
+		result[rel] = value
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func TestOriginalInstallationFullyPreservedAcrossUpgradeAndRollback(t *testing.T) {
+	for _, name := range []string{"jdk-17.0.20.1+1", "java-17-openjdk-17.0.6.0.10-3.el9_1.x86_64"} {
+		t.Run(name, func(t *testing.T) {
+			// RPM-style naming is a filesystem fixture, not an RPM database validation.
+			f, task := crossFixtureNamedHome(t, name)
+			if e := os.MkdirAll(filepath.Join(f.originalHome, "lib"), 0755); e != nil {
+				t.Fatal(e)
+			}
+			if e := os.WriteFile(filepath.Join(f.originalHome, "lib", "modules"), []byte("preserved runtime modules"), 0444); e != nil {
+				t.Fatal(e)
+			}
+			if e := os.Symlink("java", filepath.Join(f.originalHome, "bin", "java-alias")); e != nil {
+				t.Fatal(e)
+			}
+			if e := os.Chmod(filepath.Join(f.originalHome, "release"), 0444); e != nil {
+				t.Fatal(e)
+			}
+			before := originalJDKSnapshot(t, f.originalHome)
+			var output strings.Builder
+			if e := Run(context.Background(), f, task, &output); e != nil {
+				t.Fatal(e, output.String())
+			}
+			if !reflect.DeepEqual(before, originalJDKSnapshot(t, f.originalHome)) {
+				t.Fatal("original installation changed during upgrade")
+			}
+			if _, e := os.Stat(filepath.Join(f.work, "previous-jdk")); !os.IsNotExist(e) {
+				t.Fatal("old installation was moved/copied into staging")
+			}
+			parameters := map[string]string{}
+			for k, v := range task.Parameters {
+				parameters[k] = v
+			}
+			parameters["operation"] = "ROLLBACK"
+			parameters["recovery_task_id"] = task.TaskID
+			parameters["recovery_work"] = f.work
+			if e := Run(context.Background(), f, &api.Task{TaskID: "00000000-0000-4000-8000-000000000011", Parameters: parameters}, &output); e != nil {
+				t.Fatal(e, output.String())
+			}
+			if !reflect.DeepEqual(before, originalJDKSnapshot(t, f.originalHome)) {
+				t.Fatal("original installation changed during rollback")
+			}
+			if f.current != filepath.Join(f.originalHome, "bin", "java") || !f.active["broker.service"] || f.active["controller.service"] {
+				t.Fatal("original selection/service states were not restored")
+			}
+		})
 	}
 }

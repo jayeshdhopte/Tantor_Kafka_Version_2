@@ -52,6 +52,13 @@ public class JobExecutor {
         jobService.updateJobStatus(jobId, JobStatus.SUCCESS);
         jobService.appendLog(jobId, "Job execution completed successfully.");
       }
+    } catch (JavaUpgradeAwaitingVerification waiting) {
+      if (rollback || job.getType() != io.translab.tantor.server.domain.JobType.JAVA_UPGRADE) {
+        fail(job, rollback, waiting, attempt);
+        return;
+      }
+      jobService.updateJobStatus(jobId, JobStatus.PARTIAL_SUCCESS);
+      jobService.appendLog(jobId, waiting.getMessage());
     } catch (ExternalBrokerAwaitingVerification waiting) {
       if (externalFinished(job, attempt)) return;
       if (rollback

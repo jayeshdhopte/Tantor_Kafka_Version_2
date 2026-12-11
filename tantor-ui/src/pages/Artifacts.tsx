@@ -20,6 +20,8 @@ interface ArtifactVersionRaw {
   fileSizeBytes?: number;
   fileName?: string;
   filename?: string;
+  packageFormat?: string;
+  package_format?: string;
   sha256: string;
   downloadUrl?: string;
   download_url?: string;
@@ -33,6 +35,7 @@ interface ArtifactVersion {
   release_date: string;
   size_mb: string;
   filename: string;
+  package_format?: string;
   sha256: string;
   download_url: string;
 }
@@ -121,9 +124,9 @@ const artifactServiceOptions = [
     label: 'Java JDK',
     versionPlaceholder: 'e.g. 21.0.13',
     directoryPlaceholder: 'custom/java (under configured repository root)',
-    fileLabel: 'Linux JDK archive (.tar.gz)',
-    fileAccept: '.tgz,.tar.gz',
-    helper: 'Enter the exact Java version recorded in the JDK archive.',
+    fileLabel: 'Linux JDK package (.tar.gz, .tgz, or .rpm)',
+    fileAccept: '.tgz,.tar.gz,.rpm',
+    helper: 'Upload a Linux JDK .tar.gz/.tgz archive or .rpm package with the exact target Java version.',
   },
   {
     value: 'SCHEMA_REGISTRY',
@@ -206,6 +209,7 @@ export function Artifacts() {
       release_date: a.createdAt ? new Date(a.createdAt).toLocaleDateString() : '',
       size_mb: ((a.fileSizeBytes ?? 0) / 1024 / 1024).toFixed(1),
       filename: a.fileName ?? a.filename ?? '',
+      package_format: a.packageFormat ?? a.package_format,
       sha256: a.sha256,
       download_url: a.downloadUrl || a.download_url || `/api/v1/artifacts/${a.id}/download`,
     })));
@@ -307,6 +311,7 @@ export function Artifacts() {
           serviceType: ver.service_type,
           version: ver.version,
           fileName: ver.filename,
+          ...(ver.package_format ? { packageFormat: ver.package_format } : {}),
           parcelDir: hostDistributionDirs[`${ver.id}:${host.id}`] || distributionDirs[ver.id] || universalDistributionDir,
         }),
       });
@@ -348,6 +353,7 @@ export function Artifacts() {
           serviceType: ver.service_type,
           version: ver.version,
           fileName: ver.filename,
+          ...(ver.package_format ? { packageFormat: ver.package_format } : {}),
           parcelDir: distributionDirs[ver.id] || universalDistributionDir,
           parcelDirs: Object.fromEntries(eligible.map(host => [
             host.id,
@@ -388,6 +394,7 @@ export function Artifacts() {
           serviceType: ver.service_type,
           version: ver.version,
           fileName: ver.filename,
+          ...(ver.package_format ? { packageFormat: ver.package_format } : {}),
           parcelDir: distributionDirs[ver.id] || universalDistributionDir,
           parcelDirs: Object.fromEntries(targets.map(host => [
             host.id,
@@ -905,7 +912,7 @@ export function Artifacts() {
                       style={{ display: 'none' }}
                       onChange={e => setFile(e.target.files?.[0] ?? null)}
                       accept={serviceType === 'JAVA'
-                        ? `${selectedServiceOption.fileAccept},.gz,application/gzip,application/x-gzip`
+                        ? `${selectedServiceOption.fileAccept},.gz,application/gzip,application/x-gzip,application/x-rpm,application/x-redhat-package-manager`
                         : selectedServiceOption.fileAccept}
                     />
                   </div>
