@@ -27,7 +27,8 @@ func RunCandidate(ctx context.Context, hostID, base string, params map[string]st
 	if os.Geteuid() != 0 {
 		return "", fmt.Errorf("candidate expansion requires a root Linux internal agent")
 	}
-	p, err := Decode(params["expansion_plan"], params["plan_digest"], hostID)
+	previewOnly := params["action"] == "VALIDATE"
+	p, err := decodePlan(params["expansion_plan"], params["plan_digest"], hostID, previewOnly)
 	if err != nil {
 		return "", err
 	}
@@ -64,7 +65,7 @@ func RunCandidate(ctx context.Context, hostID, base string, params map[string]st
 	if err != nil {
 		return "", err
 	}
-	if params["action"] == "VALIDATE" {
+	if previewOnly {
 		if err = env.ValidateArtifact(ctx, p); err != nil {
 			return "", err
 		}

@@ -50,12 +50,28 @@ public record KafkaExpansionPlan(
     public List<String> reservedHosts(){var hosts=new TreeSet<String>();hosts.add(candidateHostId);participants.forEach(p->hosts.add(p.hostId()));return List.copyOf(hosts);}
     public List<KafkaExpansionWorkflow.Step> steps(){return KafkaExpansionWorkflow.compile(quorumMode,layout,participants.stream().map(p->new KafkaExpansionWorkflow.Participant(p.hostId(),p.unit(),p.nodeId(),p.role())).toList());}
     public String voterDigest(){return BrokerAdditionLedger.hash(voters.stream().map(v->v.nodeId()+":"+v.directoryId()+"@"+endpoint(v.hostIp(),v.port())).sorted().collect(java.util.stream.Collectors.joining(",")));}
-    public Frozen freeze(ObjectMapper mapper){validate();try{String raw=mapper.writeValueAsString(this);if(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>2*1024*1024)throw invalid("Expansion plan is too large.");return new Frozen(this,raw,BrokerAdditionLedger.hash(raw),steps());}catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalStateException("Cannot freeze expansion plan.",e);}}
+    public Frozen freeze(ObjectMapper mapper){validate();return serialize(mapper);}
+    Frozen freezePreview(ObjectMapper mapper){validateStructure();return serialize(mapper);}
+    private Frozen serialize(ObjectMapper mapper){try{String raw=mapper.writeValueAsString(this);if(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>2*1024*1024)throw invalid("Expansion plan is too large.");return new Frozen(this,raw,BrokerAdditionLedger.hash(raw),steps());}catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalStateException("Cannot freeze expansion plan.",e);}}
     public static Frozen read(ObjectMapper mapper,String raw,String digest){
-        if(raw==null||raw.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>2*1024*1024||!hash(digest)||!BrokerAdditionLedger.hash(raw).equals(digest))throw invalid("Frozen expansion digest changed.");
-        try{var plan=mapper.readValue(raw,KafkaExpansionPlan.class);plan.validate();return new Frozen(plan,raw,digest,plan.steps());}catch(com.fasterxml.jackson.core.JsonProcessingException e){throw invalid("Invalid frozen expansion plan.");}
+        var frozen=readPreview(mapper,raw,digest);
+        frozen.plan().requireMaintenance();
+        return frozen;
     }
-    public void validate(){
+    static Frozen readPreview(ObjectMapper mapper,String raw,String digest){
+        if(raw==null||raw.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>2*1024*1024||!hash(digest)||!BrokerAdditionLedger.hash(raw).equals(digest))throw invalid("Frozen expansion digest changed.");
+        try{var plan=mapper.readValue(raw,KafkaExpansionPlan.class);plan.validateStructure();return new Frozen(plan,raw,digest,plan.steps());}catch(com.fasterxml.jackson.core.JsonProcessingException e){throw invalid("Invalid frozen expansion plan.");}
+    }
+    KafkaExpansionPlan withMaintenanceConfirmation() {
+        return new KafkaExpansionPlan(schemaVersion,operationId,clusterId,contextHash,candidateHostId,candidateIp,
+                kafkaClusterId,kafkaVersion,quorumMode,layout,features,artifactId,artifactSha256,parcelDir,javaHome,
+                runtimeUser,processes,participants,voters,excludedHostIds,excludedHostIps,true,resourcePolicy,deploymentSettings);
+    }
+    private void requireMaintenance(){
+        if(quorumMode==KafkaExpansionWorkflow.Mode.STATIC&&!maintenanceAcknowledged)throw invalid("Static expansion requires explicit maintenance acknowledgement.");
+    }
+    public void validate(){validateStructure();requireMaintenance();}
+    private void validateStructure(){
         if("add-quorum-expansion/v2".equals(schemaVersion)){if(deploymentSettings==null)throw invalid("Explicit deployment settings required.");deploymentSettings.validate();}else if(deploymentSettings!=null)throw invalid("Legacy expansion cannot carry deployment settings.");
         if(!("add-quorum-expansion/v1".equals(schemaVersion)||"add-quorum-expansion/v2".equals(schemaVersion))||operationId==null||clusterId==null||artifactId==null||!hash(contextHash)||!hash(artifactSha256)||candidateHostId==null||candidateHostId.isBlank()||!ip(candidateIp)||!kafkaId(kafkaClusterId)||!Set.of("4.1.0","4.1.1","4.1.2","4.3.0").contains(kafkaVersion)||quorumMode==null||layout==null||runtimeUser==null||!runtimeUser.matches("[a-z_][a-z0-9_-]*[$]?"))throw invalid("Incomplete expansion identity, version or catalog artifact.");
         if(deploymentSettings!=null&&(overlap(deploymentSettings.configDirectory(),parcelDir)||overlap(deploymentSettings.installPath(),parcelDir)))throw invalid("Candidate configuration/installation overlaps cached Kafka parcels.");
@@ -64,7 +80,6 @@ public record KafkaExpansionPlan(
         if(excluded(candidateHostId,candidateIp))throw invalid("Candidate host is excluded from Add Node execution.");
         if(features.getOrDefault("metadata.version",(short)0)<1)throw invalid("A finalized metadata.version is required for expansion.");
         if(quorumMode==KafkaExpansionWorkflow.Mode.DYNAMIC&&features.getOrDefault("kraft.version",(short)0)<1||quorumMode==KafkaExpansionWorkflow.Mode.STATIC&&features.getOrDefault("kraft.version",(short)0)!=0)throw invalid("Expansion quorum mode differs from the live finalized kraft.version.");
-        if(quorumMode==KafkaExpansionWorkflow.Mode.STATIC&&!maintenanceAcknowledged)throw invalid("Static expansion requires explicit maintenance acknowledgement.");
         if(resourcePolicy==null||resourcePolicy.minAvailableMemoryMb()<1||resourcePolicy.minAvailableMemoryMb()>1048576||resourcePolicy.osReserveMb()<1||resourcePolicy.osReserveMb()>1048576||resourcePolicy.minDiskGb()<1||resourcePolicy.minDiskGb()>1048576||resourcePolicy.minInodes()<1||resourcePolicy.minInodes()>1000000000||resourcePolicy.allowedJavaMajors().isEmpty()||resourcePolicy.allowedJavaMajors().size()>8||resourcePolicy.allowedJavaMajors().stream().anyMatch(v->v==null||v<17||v>99))throw invalid("Explicit bounded resource policy required.");
         if(participants.isEmpty()||participants.size()>128||voters.isEmpty()||voters.size()>128||processes.size()!=(layout==KafkaExpansionWorkflow.Layout.SEPARATE?2:1))throw invalid("Invalid expansion scope.");
         var ids=new HashSet<Integer>();var units=new HashSet<String>();var services=new HashSet<UUID>();var directories=new HashSet<String>();var byId=new HashMap<Integer,Participant>();var hosts=new HashMap<String,String>();int maximum=100,maximumBroker=0;boolean broker=false;

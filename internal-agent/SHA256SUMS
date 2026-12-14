@@ -1,3 +1,3 @@
-27fd8adc4aee8c77a06a76dd222e899bc51599a8b497f8dd4b6411b1fe83fe02  bin/tantor-agent-linux-amd64
-2ceb3af0802f53458bbf863035c92365fb517cb72e7d4f9716609b2aac007559  bin/tantor-agent-linux-arm64
-5456ad5f4b3ecf45b536ca79e673bbcc2927581d84069780cb496e79dba760cb  source-readiness.1-ce318ea9.tar.gz
+0aa198f75d9ccb3bc94b1ce228c00f39ed92a50fb637673c4efc00141aea8456  bin/tantor-agent-linux-amd64
+e6ec6c1202ea6f84c14c51ead303e2b908330c958fc024f43fa45c405e7adbc8  bin/tantor-agent-linux-arm64
+d8af628f28f2e07a590d58b78c36b26c93f863da3fcfc7123f34c75262a8f0b0  source-downtime.1-29c1257c.tar.gz

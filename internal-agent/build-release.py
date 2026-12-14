@@ -68,6 +68,8 @@ for architecture, machine in [('amd64', 62), ('arm64', 183)]:
     if commit.encode() not in content or version.encode() not in content or stamp.encode() not in content or 'GOOS=linux' not in metadata or 'GOARCH=' + architecture not in metadata:
         raise SystemExit('Binary source/build identity mismatch.')
     checksums[str(binary.relative_to(kit)).replace('\\', '/')] = hashlib.sha256(content).hexdigest()
+if len(suffix) > 150:
+    suffix = suffix.split('.')[-2] + '.' + suffix.split('.')[-1] + '-' + commit[:8]
 archive_path = kit / ('source-' + suffix + '.tar.gz')
 with tarfile.open(archive_path, 'w:gz') as archive:
     archive.add(source, arcname='source')

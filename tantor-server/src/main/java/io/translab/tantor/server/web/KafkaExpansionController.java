@@ -15,7 +15,11 @@ public class KafkaExpansionController {
     private final KafkaExpansionLedger ledger;
     private final JobService jobs;
     private final RoleAuthenticationUtil permissions;
-    public record Submit(UUID previewId,String contextHash,Integer acknowledgedControllerCount) {}
+    public record Submit(UUID previewId,String contextHash,Integer acknowledgedControllerCount,boolean maintenanceAcknowledged) {
+        public Submit(UUID previewId,String contextHash,Integer acknowledgedControllerCount) {
+            this(previewId,contextHash,acknowledgedControllerCount,false);
+        }
+    }
     @PostMapping("/previews") public ResponseEntity<?> preview(@PathVariable UUID clusterId,@RequestBody KafkaExpansionPlanCollector.Request request,@RequestHeader(value="Authorization",required=false)String auth){if(!allowed(auth))return ResponseEntity.status(403).build();return ResponseEntity.accepted().body(previews.start(clusterId,request));}
     @GetMapping("/previews/{previewId}") public ResponseEntity<?> review(@PathVariable UUID clusterId,@PathVariable UUID previewId,@RequestHeader(value="Authorization",required=false)String auth){if(!allowed(auth))return ResponseEntity.status(403).build();return ResponseEntity.ok(previews.review(clusterId,previewId));}
     @PostMapping
@@ -31,6 +35,13 @@ public class KafkaExpansionController {
         if (prior.isPresent()) return ResponseEntity.accepted().body(prior.get());
         var reviewed = previews.requireReady(clusterId,request.previewId(),request.contextHash());
         BrokerAdditionLedger.requireQuorumAcknowledgement(reviewed.plan().voters().size(),request.acknowledgedControllerCount());
+        if (reviewed.plan().quorumMode() == KafkaExpansionWorkflow.Mode.STATIC) {
+            if (!request.maintenanceAcknowledged()) {
+                throw new ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,
+                        "Confirm scheduled broker and controller downtime before deployment.");
+            }
+            reviewed = previews.confirmMaintenance(reviewed);
+        }
         return ResponseEntity.accepted().body(ledger.accept(reviewed,key,digest));
     }
     @GetMapping("/{operationId}") public ResponseEntity<?> get(@PathVariable UUID clusterId,@PathVariable UUID operationId,@RequestHeader(value="Authorization",required=false)String auth){if(!allowed(auth))return ResponseEntity.status(403).build();var op=ledger.get(clusterId,operationId);return ResponseEntity.ok(Map.of("operationId",op.getId(),"jobId",op.getJobId(),"state",op.getState(),"reservationHeld",op.getState().reserved(),"checkpoints",ledger.checkpoints(op).snapshot(),"reason",Objects.toString(op.getLastError(),"")));}

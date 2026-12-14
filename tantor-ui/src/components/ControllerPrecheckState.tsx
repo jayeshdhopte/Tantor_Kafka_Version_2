@@ -1,7 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useState } from 'react';
 
 type Phase = 'IDLE' | 'RUNNING' | 'SUCCESS' | 'FAILED';
-export const DowntimeContext = createContext({ confirmedAtStart: false, confirmed: false });
 export const ControllerPrecheckContext = createContext<((phase: Phase) => void) | null>(null);
 
 // Common checks start planning. Only the final review can report success.

@@ -10,7 +10,7 @@ import java.util.List;
 /** Configurable admission policy, not universal Kafka runtime requirements. */
 @Data @Component @Validated @ConfigurationProperties(prefix = "tantor.add-node-readiness")
 public class AddNodeReadinessProperties {
-    @Min(10) private int ttlSeconds = 120;
+    @Min(10) private int ttlSeconds = 300;
     @Min(1) private int timeoutSeconds = 30;
     @Min(1) private int minAvailableMemoryMb = 4096;
     @Min(1) private int minDiskGb = 5;
