@@ -1,6 +1,7 @@
 import { AddNodePortCheck } from '../components/AddNodePortCheck';
 import { AddNodePackageStage } from '../components/AddNodePackageStage';
 import { AddNodePreview, AddNodePreviewHeader } from '../components/AddNodePreview';
+import { ControllerPrecheckContext, useControllerPrecheck } from '../components/ControllerPrecheckState';
 import { AddNodePrecheckStatus } from '../components/AddNodePrecheckStatus';
 import { packageStageAvailable, addNodeSettingsRequest, type DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { useEffect, useRef, useState } from 'react';
@@ -105,17 +106,21 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
   const previewId = readiness?.id;
   const previewContext = readiness?.contextHash;
   const previewStatus = readiness?.status;
+  const readinessExpired = Boolean(readiness && (Date.parse(readiness.expiresAt) <= now || ['EXPIRED', 'STALE'].includes(readiness.status)));
   useEffect(() => {
-    if (!previewId || previewStatus && ['EXPIRED', 'STALE'].includes(previewStatus)) return;
+    if (!previewId || readinessExpired) return;
+    let pending = false;
     const abort = new AbortController();
     const timer = window.setInterval(() => {
+      if (pending) return;
+      pending = true;
       void read<Readiness>(`${readinessUrl}/${encodeURIComponent(previewId)}`, abort.signal).then(value => {
         if (value?.id !== previewId || !Array.isArray(value.checks) || !Number.isFinite(Date.parse(value.expiresAt)) || value.deploymentEnabled !== false) throw new Error('Invalid readiness refresh. Rerun checks.');
         if (!abort.signal.aborted) setReadiness(value);
-      }).catch(failure => { if (!abort.signal.aborted) { setReadiness(null); setReadinessError(failure instanceof Error ? failure.message : 'Readiness refresh failed.'); } });
+      }).catch(failure => { if (!abort.signal.aborted) { setReadiness(null); setReadinessError(failure instanceof Error ? failure.message : 'Readiness refresh failed.'); } }).finally(() => { pending = false; });
     }, 5000);
     return () => { window.clearInterval(timer); abort.abort(); };
-  }, [previewId, previewStatus, readinessUrl]);
+  }, [previewId, previewStatus, readinessUrl, readinessExpired]);
   const runChecks = async () => {
     invalidate(); const abort = new AbortController(); requestRef.current = abort; setChecking(true);
     try {
@@ -150,7 +155,8 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
   const canNavigate = Boolean(canManage && cluster && supportedMode && host && !unavailable(host) && !activeJob);
   const freshPass = Boolean(readiness?.status === 'PASS' && Date.parse(readiness.expiresAt) > now && readiness.checks.length > 0 && readiness.checks.every(check => check.status === 'PASS') && !activeJob);
   const commonFresh = freshPass || Boolean(readiness?.controllerCommonPassed && readiness.expiresAt && Date.parse(readiness.expiresAt) > now && ['PASS', 'BLOCKED'].includes(readiness.status) && !activeJob);
-  const readinessExpired = Boolean(readiness && (Date.parse(readiness.expiresAt) <= now || ['EXPIRED', 'STALE'].includes(readiness.status)));
+  const commonPassed = role === 'controller' ? commonFresh : freshPass;
+  const controller = useControllerPrecheck(role !== 'broker' && commonPassed);
   const readinessRunning = checking || (readiness?.status === 'CHECKING' && !readinessExpired);
   useEffect(() => {
     if (role !== 'broker' || step !== 2 || !previewId || !freshPass || accepted) return;
@@ -238,18 +244,18 @@ function ExternalWizard({ clusterId }: { clusterId: string }) {
                     <AddNodePreview host={host?.hostname || hostId} address={hostIp} role={role}
                       cluster={{ name: cluster.name, id: cluster.clusterId || 'Not reported', version: cluster.kafkaVersion,
                         mode: cluster.kafkaMode, environment: cluster.environment }} settings={settings} artifactId={artifactId}
-                      status={readinessRunning ? 'RUNNING' : (role === 'controller' ? commonFresh : freshPass) ? 'SUCCESS'
+                      status={readinessRunning ? 'RUNNING' : commonPassed ? (role === 'broker' ? 'SUCCESS' : controller.phase)
                         : readiness || readinessError ? 'FAILED' : 'IDLE'} />
                     <section className="cd-panel add-node-prerequisites" aria-label="Prerequisites">
                     <div className="cd-panel-title"><h2>Prerequisites</h2>
-                    <button className="cd-prereqs-check-btn" disabled={!canNavigate || readinessRunning || stagingPackage || submitting || submissionUnknown || controllerAccepted || Boolean(accepted)} onClick={() => void runChecks()}><ShieldCheck size={16} /> {readinessRunning ? 'Running precheck…' : readiness || readinessError ? 'Run Precheck Again' : 'Run Precheck'}</button></div>
+                    <button className="cd-prereqs-check-btn" disabled={!canNavigate || controller.running || readinessRunning || stagingPackage || submitting || submissionUnknown || controllerAccepted || Boolean(accepted)} onClick={() => void runChecks()}><ShieldCheck size={16} /> {readinessRunning || controller.running ? 'Running precheck…' : readiness || readinessError ? 'Run Precheck Again' : 'Run Precheck'}</button></div>
                     <AddNodePrecheckStatus running={readinessRunning} passed={role === 'controller' ? commonFresh : freshPass}
                       expired={readinessExpired} error={readinessError} commonOnly={role !== 'broker'}
                       checks={readiness?.checks.filter(check => role !== 'controller' || ['B05', 'B09', 'B10'].includes(check.code) || !check.code.startsWith('B'))} />
                     {previewId && readiness && <AddNodePackageStage key={previewId} base={readinessUrl}
                       previewId={previewId} eligible={!readinessExpired && packageStageAvailable(readiness.status, readiness.checks)}
-                      disabled={!canNavigate || readinessRunning} onReady={() => void runChecks()} onBusy={setStagingPackage} />}
-                    {role !== 'broker' && <ExternalControllerReview key={role} separateProcesses={role === 'separate'} clusterId={clusterId} commonPreviewId={previewId || ''} commonFresh={role === 'controller' ? commonFresh : freshPass} onLockChange={setControllerAccepted} settings={settings} />}
+                      disabled={!canNavigate || controller.running || readinessRunning} onReady={() => void runChecks()} onBusy={setStagingPackage} />}
+                    {role !== 'broker' && <ControllerPrecheckContext.Provider value={controller.report}><ExternalControllerReview key={role} separateProcesses={role === 'separate'} clusterId={clusterId} commonPreviewId={previewId || ''} commonFresh={role === 'controller' ? commonFresh : freshPass} onLockChange={setControllerAccepted} settings={settings} /></ControllerPrecheckContext.Provider>}
                   {role === 'broker' && <>
                     {review?.blockers.map(blocker => <p key={blocker} className="add-node-notice warning">{blocker}</p>)}{reviewError && <p role="alert" className="add-node-notice error">{reviewError}</p>}{accepted ? <p role="status">Broker operation {accepted.state}. <Link to={`/jobs/${encodeURIComponent(accepted.jobId)}`}>Track broker execution</Link>. {accepted.state === 'SUCCEEDED' ? <>Broker registration, stable health and inventory publication verified. <Link to={`/clusters/${encodeURIComponent(clusterId)}/nodes`}>View cluster nodes</Link>.</> : <>Startup alone does not confirm a verified addition. {accepted.error && <span>{accepted.error}</span>}</>}</p> : submissionUnknown ? <button className="add-node-button" disabled={submitting} onClick={() => void confirmSubmission()}>Check submission status</button> : <button className="cd-primary-btn" disabled={!freshPass || !review?.executionEnabled || Date.parse(review.expiresAt) <= now || submitting || review.contextHash !== readiness?.contextHash} onClick={() => void deployBroker()}>{submitting ? 'Submitting broker operation…' : 'Deploy broker'}</button>}</>}
                     </section>

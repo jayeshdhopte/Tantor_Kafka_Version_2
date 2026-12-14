@@ -1,6 +1,7 @@
 import { AddNodePortCheck } from '../components/AddNodePortCheck';
 import { AddNodePackageStage } from '../components/AddNodePackageStage';
 import { AddNodePreview, AddNodePreviewHeader } from '../components/AddNodePreview';
+import { ControllerPrecheckContext, useControllerPrecheck } from '../components/ControllerPrecheckState';
 import { AddNodePrecheckStatus } from '../components/AddNodePrecheckStatus';
 import { packageStageAvailable, inheritedPortSettings, addNodeSettingsRequest, type DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { AgentConnectivityModal } from '../components/AgentConnectivityModal';
@@ -166,7 +167,9 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
   const controllerChecksPassed = ['B05', 'B10'].every(code =>
     readiness.preview?.checks.some(check => check.code === code && check.status === 'PASS'));
   const precheckPassed = readiness.commonPassed && (role === 'controller' ? controllerChecksPassed : readiness.brokerPassed);
-  const runPrecheck = () => { if (canPrecheck) void readiness.run(); };
+  const controller = useControllerPrecheck(role !== 'broker' && canPrecheck && precheckPassed);
+  const running = readiness.running || controller.running;
+  const runPrecheck = () => { if (canPrecheck && !running) void readiness.run(); };
   const selectRole = (value: typeof role) => {
     setRole(value);
     setPreviewRevision(current => current + 1);
@@ -244,7 +247,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                     role={role} cluster={{ name: cluster.name, id: reported(cluster.kafkaClusterId), version: cluster.kafkaVersion,
                       mode: cluster.mode, environment: cluster.environment, controllerCount }} settings={deploymentSettings}
                     inherited={inheritedPortSettings(cluster.config)}
-                    status={readiness.running ? 'RUNNING' : precheckPassed ? 'SUCCESS' : readiness.preview || readiness.error ? 'FAILED' : 'IDLE'} />
+                    status={running ? 'RUNNING' : precheckPassed ? (role === 'broker' ? 'SUCCESS' : controller.phase) : readiness.preview || readiness.error ? 'FAILED' : 'IDLE'} />
                   {confirmationRequired && <div className={canPrecheck ? 'add-node-risk' : 'add-node-risk warning'}>
                     {!canPrecheck && <p>The existing quorum has {controllerCount} {controllerCount === 1 ? 'controller' : 'controllers'} and cannot tolerate the loss of a controller.</p>}
                       <label className="cd-risk-ack"><input type="checkbox" checked={acknowledgedControllerCount === controllerCount}
@@ -253,7 +256,7 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                   </div>}
                   <section className="cd-panel add-node-prerequisites" aria-label="Prerequisites">
                   <div className="cd-panel-title"><h2>Prerequisites</h2>
-                  <button className="cd-prereqs-check-btn" disabled={!canPrecheck || readiness.running || stagingPackage} onClick={runPrecheck}><ShieldCheck size={16} /> {readiness.preview || readiness.error ? 'Run Precheck Again' : 'Run Precheck'}</button></div>
+                  <button className="cd-prereqs-check-btn" disabled={!canPrecheck || running || stagingPackage} onClick={runPrecheck}><ShieldCheck size={16} /> {readiness.preview || readiness.error ? 'Run Precheck Again' : 'Run Precheck'}</button></div>
                   <AddNodePrecheckStatus running={readiness.running} passed={precheckPassed}
                     expired={readiness.expired || ['EXPIRED', 'STALE'].includes(readiness.preview?.status ?? '')} error={readiness.error}
                     checks={readiness.preview?.checks.filter(check => role !== 'controller' || check.phase === 'COMMON' || ['B05', 'B10'].includes(check.code))} commonOnly={role !== 'broker'} />
@@ -261,9 +264,11 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                     base={`/api/v1/ui/clusters/${encodeURIComponent(clusterId)}/add-node/previews`}
                     previewId={readiness.preview.previewId}
                     eligible={!readiness.expired && packageStageAvailable(readiness.preview.status, readiness.preview.checks)}
-                    disabled={!canPrecheck || readiness.running} onReady={runPrecheck} onBusy={setStagingPackage} />}
+                    disabled={!canPrecheck || running} onReady={runPrecheck} onBusy={setStagingPackage} />}
+                  <ControllerPrecheckContext.Provider value={controller.report} key={readiness.preview?.previewId}>
                   {canPrecheck && precheckPassed && role === 'separate' && <SeparateProcessAdditionPlanReview clusterId={clusterId} hostId={hostId} brokerRack={String(readiness.preview?.brokerPlan.brokerRack || '')} commonPreview={readiness.preview} acknowledgedControllerCount={acknowledgedControllerCount} />}
                   {canPrecheck && precheckPassed && role === 'controller' && <ControllerAdditionPlanReview clusterId={clusterId} hostId={hostId} commonPreview={readiness.preview} acknowledgedControllerCount={acknowledgedControllerCount} />}
+                  </ControllerPrecheckContext.Provider>
                   {canPrecheck && role === 'broker' && precheckPassed && readiness.preview && <BrokerAdditionPlanReview key={readiness.preview.previewId} clusterId={clusterId} preview={readiness.preview} acknowledgedControllerCount={acknowledgedControllerCount} />}
                   {(!canPrecheck || !precheckPassed) && <button className="cd-primary-btn" disabled>{role === 'broker' ? 'Deploy Node' : role === 'controller' ? 'Deploy controller' : 'Deploy broker and controller'}</button>}
                   </section>

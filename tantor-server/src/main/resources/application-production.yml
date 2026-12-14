@@ -3,3 +3,4 @@ tantor:
     environment: PRODUCTION
   add-node-readiness:
     min-disk-gb: 5
+    ttl-seconds: 300

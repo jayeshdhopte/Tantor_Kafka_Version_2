@@ -1,3 +1,4 @@
+import { ControllerPhase } from './ControllerPrecheckState';
 import { useEffect, useState } from 'react';
 import { QuorumExpansionExecution, type ExpansionAcknowledgement } from './QuorumExpansionExecution';
 import type { ReadinessPreview } from '../hooks/useAddNodeReadiness';
@@ -25,7 +26,7 @@ function ControllerReviewSession({ clusterId, hostId, commonPreview, acknowledge
     let timer: ReturnType<typeof setTimeout> | undefined;
     void (async () => {
       try {
-        const r = await fetch(`/api/v1/ui/clusters/${encodeURIComponent(clusterId)}/add-node/controller-plan?hostId=${encodeURIComponent(hostId)}`, { signal: abort.signal });
+        const r = await fetch(`/api/v1/ui/clusters/${encodeURIComponent(clusterId)}/add-node/controller-plan?hostId=${encodeURIComponent(hostId)}`, { signal: abort.signal, cache: 'no-store' });
         const body = await r.json();
         if (!r.ok) throw new Error(body?.message || 'Controller planning is unavailable.');
         if (body?.schemaVersion !== 'add-controller-review/v1' || body.clusterId !== clusterId || body.hostId !== hostId
@@ -41,9 +42,9 @@ function ControllerReviewSession({ clusterId, hostId, commonPreview, acknowledge
     })();
     return () => { abort.abort(); if (timer) clearTimeout(timer); };
   }, [clusterId, hostId]);
-  if (error || expired) return <p role="alert" className="add-node-notice warning">{error || 'Planning review expired. Run precheck again.'}</p>;
+  if (error || expired) return <p role="alert" className="add-node-notice warning"><ControllerPhase value="FAILED" />{error || 'Planning review expired. Run precheck again.'}</p>;
   if (!review) return <AddNodePrecheckProgress running />;
-  if (review.quorumMode === 'UNKNOWN') return <p role="alert" className="add-node-notice warning">The existing controller quorum could not be verified. Run precheck again.</p>;
+  if (review.quorumMode === 'UNKNOWN') return <p role="alert" className="add-node-notice warning"><ControllerPhase value="FAILED" />The existing controller quorum could not be verified. Run precheck again.</p>;
   return <LayoutChecks key={review.contextHash} review={review} clusterId={clusterId} hostId={hostId} commonPreview={commonPreview}
     acknowledgedControllerCount={acknowledgedControllerCount} />;
 }
@@ -54,7 +55,7 @@ function LayoutChecks({ review, clusterId, hostId, commonPreview, acknowledgedCo
 }) {
   const evidence = useParticipantRuntimeChecks(clusterId, review.contextHash, review.participants);
   if (!evidence) return <AddNodePrecheckProgress running />;
-  if (evidence.error) return <p role="alert" className="add-node-notice warning">{evidence.error}</p>;
+  if (evidence.error) return <p role="alert" className="add-node-notice warning"><ControllerPhase value="FAILED" />{evidence.error}</p>;
   return <QuorumExpansionExecution clusterId={clusterId} hostId={hostId} layout="CONTROLLER" commonPreview={commonPreview}
     runtimeTaskIds={evidence.taskIds} expectedParticipants={review.participants.length}
     maintenanceRequired={review.maintenanceRequired} planContextHash={review.contextHash} acknowledgedControllerCount={acknowledgedControllerCount} />;

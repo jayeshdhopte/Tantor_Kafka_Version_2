@@ -39,7 +39,7 @@ export function useAddNodeReadiness(clusterId: string, hostId: string, inventory
     request.current?.abort();
     const abort = new AbortController(); request.current = abort;
     const startedContext = context;
-    setResultContext(context); setRunning(true); setError(''); if (!visible) setPreview(null); setNow(Date.now());
+    setResultContext(context); setRunning(true); setError(''); setPreview(null); setNow(Date.now());
     const accept = async (response: Response) => {
       const data = await response.json().catch(() => null);
       if (!response.ok) throw new Error(data?.message || data?.detail || data?.error || `Readiness request failed (${response.status}).`);
@@ -63,7 +63,7 @@ export function useAddNodeReadiness(clusterId: string, hostId: string, inventory
         // Continue validating context after completion until evidence expires.
         await new Promise(resolve => window.setTimeout(resolve, data.status === 'RUNNING' ? 1500 : 10000));
         if (abort.signal.aborted || currentContext.current !== startedContext) break;
-        data = await accept(await fetch(`${base}/${encodeURIComponent(data.previewId)}`, { signal: abort.signal }));
+        data = await accept(await fetch(`${base}/${encodeURIComponent(data.previewId)}`, { signal: abort.signal, cache: 'no-store' }));
       }
     } catch (failure) {
       if (!abort.signal.aborted && currentContext.current === startedContext) setError(failure instanceof Error ? failure.message : 'Readiness observation failed.');

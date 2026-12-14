@@ -1,3 +1,4 @@
+import { ControllerPhase } from './ControllerPrecheckState';
 import { useEffect, useState } from 'react';
 import { QuorumExpansionExecution, type ExpansionAcknowledgement } from './QuorumExpansionExecution';
 import type { ReadinessPreview } from '../hooks/useAddNodeReadiness';
@@ -32,7 +33,7 @@ function SeparateReviewSession({ clusterId, hostId, brokerRack, commonPreview, a
     void (async () => {
       try {
         const params = new URLSearchParams({ hostId, brokerRack });
-        const response = await fetch(`/api/v1/ui/clusters/${encodeURIComponent(clusterId)}/add-node/separate-plan?${params}`, { signal: abort.signal });
+        const response = await fetch(`/api/v1/ui/clusters/${encodeURIComponent(clusterId)}/add-node/separate-plan?${params}`, { signal: abort.signal, cache: 'no-store' });
         const body = await response.json();
         if (!response.ok) throw new Error(body?.message || 'Separate-process planning is unavailable.');
         if (!validReview(body, clusterId, hostId, brokerRack)) throw new Error('Unmatched separate-process planning response.');
@@ -48,9 +49,9 @@ function SeparateReviewSession({ clusterId, hostId, brokerRack, commonPreview, a
     return () => { abort.abort(); if (timer) clearTimeout(timer); };
   }, [clusterId, hostId, brokerRack]);
 
-  if (error || expired) return <p role="alert" className="add-node-notice warning">{error || 'Planning review expired. Run precheck again.'}</p>;
+  if (error || expired) return <p role="alert" className="add-node-notice warning"><ControllerPhase value="FAILED" />{error || 'Planning review expired. Run precheck again.'}</p>;
   if (!review) return <AddNodePrecheckProgress running />;
-  if (review.quorumMode === 'UNKNOWN') return <p role="alert" className="add-node-notice warning">The existing controller quorum could not be verified. Run precheck again.</p>;
+  if (review.quorumMode === 'UNKNOWN') return <p role="alert" className="add-node-notice warning"><ControllerPhase value="FAILED" />The existing controller quorum could not be verified. Run precheck again.</p>;
   return <LayoutChecks key={review.contextHash} review={review} clusterId={clusterId} hostId={hostId} commonPreview={commonPreview}
     brokerRack={brokerRack} acknowledgedControllerCount={acknowledgedControllerCount} />;
 }
@@ -61,7 +62,7 @@ function LayoutChecks({ review, clusterId, hostId, commonPreview, brokerRack, ac
 }) {
   const evidence = useParticipantRuntimeChecks(clusterId, review.contextHash, review.participants);
   if (!evidence) return <AddNodePrecheckProgress running />;
-  if (evidence.error) return <p role="alert" className="add-node-notice warning">{evidence.error}</p>;
+  if (evidence.error) return <p role="alert" className="add-node-notice warning"><ControllerPhase value="FAILED" />{evidence.error}</p>;
   return <QuorumExpansionExecution clusterId={clusterId} hostId={hostId} layout="SEPARATE" commonPreview={commonPreview}
     brokerRack={brokerRack} runtimeTaskIds={evidence.taskIds} expectedParticipants={review.participants.length}
     maintenanceRequired={review.maintenanceRequired} planContextHash={review.contextHash} acknowledgedControllerCount={acknowledgedControllerCount} />;

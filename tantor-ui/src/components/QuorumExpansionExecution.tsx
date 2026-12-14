@@ -1,3 +1,4 @@
+import { ControllerPhase } from './ControllerPrecheckState';
 import { AddNodePrecheckProgress } from './AddNodePrecheckStatus';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -36,7 +37,7 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
     && typeof value.executionEnabled === 'boolean' && typeof value.message === 'string' && value.proposedPlan?.layout === layout
     && Array.isArray(value.proposedPlan.processes) && value.proposedPlan.processes.length === (layout === 'SEPARATE' ? 2 : 1);
   const previewId = review?.previewId;
-  const polling = review?.status === 'RUNNING';
+  const polling = review?.status === 'RUNNING' && Date.parse(review.expiresAt) > now && !error;
   useEffect(() => {
     if (!previewId || !polling) return;
     const abort = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined;
@@ -97,13 +98,18 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
     } catch (failure) { if (!abort.signal.aborted) setError(failure instanceof Error ? failure.message : 'Submission failed. Retry uses the same operation key.'); }
     finally { if (!abort.signal.aborted) setBusy(false); }
   };
+  const phase = error || !commonFresh || (review && !fresh) ? 'FAILED'
+    : maintenanceRequired && !acknowledged ? 'IDLE'
+    : !readyToCheck ? 'FAILED'
+    : !review || polling ? 'RUNNING' : review.status === 'PASS' ? 'SUCCESS' : 'FAILED';
   return <section aria-label="Expansion execution review">
+    <ControllerPhase value={phase} />
     {maintenanceRequired && !acknowledged && <label className="cd-risk-ack">
       <input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />
       <span>I have scheduled downtime for the existing brokers and controllers.</span>
     </label>}
-    <AddNodePrecheckProgress running={!error && (polling && fresh || busy && !review)} />
-    {review && !(polling && fresh) && <><p role="status">{fresh && review.status === 'PASS' ? 'Precheck successful' : fresh ? review.status : 'EXPIRED'} · {review.message}</p>
+    <AddNodePrecheckProgress running={phase === 'RUNNING'} />
+    {review && !error && !(polling && fresh) && <><p role="status">{fresh && review.status === 'PASS' ? 'Precheck successful' : fresh ? review.status : 'EXPIRED'} · {review.message}</p>
       {review.status === 'PASS' && !review.executionEnabled && <p>Execution remains held until release acceptance is complete.</p>}
     </>}
     {error && <p role="alert" className="add-node-notice error">{error}</p>}
