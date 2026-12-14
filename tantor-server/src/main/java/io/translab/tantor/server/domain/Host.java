@@ -30,7 +30,7 @@ public class Host {
     @Column(name = "os_details")
     private String osDetails;
 
-    @Column(name = "agent_version", length = 255)
+    @Column(name = "agent_version", columnDefinition = "text")
     private String agentVersion;
 
     @Column(name = "agent_path")
