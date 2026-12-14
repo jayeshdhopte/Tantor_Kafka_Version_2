@@ -45,7 +45,7 @@ public class AddNodeProcessInspectionService {
     record RuntimeScope(Request identity,Cluster cluster,Host host,ClusterServiceAssignment service) {}
     RuntimeScope runtimeScope(UUID clusterId,UUID serviceId) {
         var s=scope(clusterId,serviceId);if(busy(clusterId))throw conflict("Resolve the active cluster operation before runtime inspection.");
-        Instant now=Instant.now();return new RuntimeScope(new Request("add-node-process/v1",UUID.randomUUID(),s.host().getId(),fingerprint(s),s.cluster().getKafkaClusterId(),s.cluster().getKafkaVersion(),s.service().getNodeId(),s.role(),s.unit(),s.path(),now,now.plusSeconds(120)),s.cluster(),s.host(),s.service());
+        Instant now=Instant.now();return new RuntimeScope(new Request("add-node-process/v1",UUID.randomUUID(),s.host().getId(),fingerprint(s),s.cluster().getKafkaClusterId(),s.cluster().getKafkaVersion(),s.service().getNodeId(),s.role(),s.unit(),s.path(),now,now.plusSeconds(300)),s.cluster(),s.host(),s.service());
     }
 
     @org.springframework.transaction.annotation.Transactional

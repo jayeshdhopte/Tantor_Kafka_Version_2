@@ -1,3 +1,4 @@
+import { ControllerPhase } from './ControllerPrecheckState';
 import { AddNodePrecheckProgress } from './AddNodePrecheckStatus';
 import type { DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
@@ -28,11 +29,26 @@ export function ExternalControllerReview({ clusterId, commonPreviewId, commonFre
   useEffect(() => () => abort.current?.abort(), []);
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
   const previewId = preview?.previewId;
-  const checking = preview?.status === 'CHECKING' && Date.parse(preview.expiresAt) > now;
+  const checking = commonFresh && !error && preview?.status === 'CHECKING' && Date.parse(preview.expiresAt) > now;
   useEffect(() => {
     if (!previewId || !checking || operation) return;
     const controller = new AbortController();
-    const timer = window.setInterval(() => { void request<Preview>(`${base}/controller-previews/${encodeURIComponent(previewId)}`, controller.signal).then(value => { if (!controller.signal.aborted) setResult({ commonId: commonPreviewId, preview: value }); }).catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Controller checks unavailable.'); }); }, 2000);
+    let pending = false;
+    const timer = window.setInterval(async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const value = await request<Preview>(base + '/controller-previews/' + encodeURIComponent(previewId), controller.signal);
+        if (value?.previewId !== previewId || !Number.isFinite(Date.parse(value.expiresAt))) {
+          throw new Error('Mismatched controller preview. Run precheck again.');
+        }
+        if (!controller.signal.aborted) setResult({ commonId: commonPreviewId, preview: value });
+      } catch (failure) {
+        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Controller checks unavailable.');
+      } finally {
+        pending = false;
+      }
+    }, 2000);
     return () => { window.clearInterval(timer); controller.abort(); };
   }, [base, previewId, checking, operation, commonPreviewId]);
   const operationId = operation?.operationId;
@@ -49,13 +65,16 @@ export function ExternalControllerReview({ clusterId, commonPreviewId, commonFre
     try {
       const directories: unknown = JSON.parse(parcels);
       if (!directories || Array.isArray(directories) || typeof directories !== 'object' || Object.values(directories).some(value => typeof value !== 'string')) throw new Error('Participant parcel directories must be a JSON object mapping agent IDs to approved paths.');
-      setPreview(await request<Preview>(`${base}/controller-previews`, controller.signal, { commonPreviewId, controllerPort: settings.controllerPort ?? 9093, participantParcelDirs: directories, separateProcesses, ...(settings.controllerJmxPort === undefined ? {} : { controllerJmxPort: settings.controllerJmxPort }), ...(settings.brokerJmxPort === undefined ? {} : { brokerJmxPort: settings.brokerJmxPort }) }));
+      const next = await request<Preview>(`${base}/controller-previews`, controller.signal, { commonPreviewId, controllerPort: settings.controllerPort ?? 9093, participantParcelDirs: directories, separateProcesses, ...(settings.controllerJmxPort === undefined ? {} : { controllerJmxPort: settings.controllerJmxPort }), ...(settings.brokerJmxPort === undefined ? {} : { brokerJmxPort: settings.brokerJmxPort }) });
+      if (!next?.previewId || !Number.isFinite(Date.parse(next.expiresAt))) throw new Error('Invalid controller preview.');
+      if (!controller.signal.aborted) setPreview(next);
     } catch (failure) { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Controller checks failed.'); }
     finally { if (!controller.signal.aborted) setBusy(false); }
   });
   const checkedCommon = useRef('');
   useEffect(() => {
     if (!commonPreviewId) {
+      setError(''); setBusy(false);
       checkedCommon.current = '';
       abort.current?.abort();
       return;
@@ -90,6 +109,8 @@ export function ExternalControllerReview({ clusterId, commonPreviewId, commonFre
   const current = commonFresh && Boolean(preview);
   const frozen = commonFresh && (busy || checking) || Boolean(operation) || unknown;
   return <div>
+    {commonFresh && <ControllerPhase value={error ? 'FAILED' : checking || (!preview && busy) ? 'RUNNING'
+      : !preview ? 'IDLE' : preview.status === 'PASS' && Date.parse(preview.expiresAt) > now ? 'SUCCESS' : 'FAILED'} />}
     <details className="add-node-identity">
       <summary>Participant parcel settings</summary>
     <div className="add-node-fields">
@@ -97,7 +118,7 @@ export function ExternalControllerReview({ clusterId, commonPreviewId, commonFre
     </div>
     </details>
     <AddNodePrecheckProgress running={commonFresh && (checking || (busy && !preview))} />
-    {preview && current && !checking && <>
+    {preview && current && !checking && !error && <>
       <p role="status">{separateProcesses ? 'Separate-process readiness' : 'Controller readiness'}: {Date.parse(preview.expiresAt) <= now ? 'EXPIRED' : preview.status}.</p>
       {preview.blockers.map(blocker => <p className="add-node-notice warning" key={blocker}>{blocker}</p>)}
     </>}
