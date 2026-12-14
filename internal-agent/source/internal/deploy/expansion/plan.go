@@ -122,11 +122,15 @@ var propertyKey = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]{0,127}$`)
 var protectedProperties = map[string]bool{"process.roles": true, "node.id": true, "broker.id": true, "listeners": true, "advertised.listeners": true, "log.dir": true, "log.dirs": true, "metadata.log.dir": true, "controller.quorum.voters": true, "controller.quorum.bootstrap.servers": true, "controller.quorum.auto.join.enable": true, "controller.listener.names": true, "listener.security.protocol.map": true, "inter.broker.listener.name": true, "broker.rack": true, "zookeeper.connect": true}
 
 func Decode(raw, digest, hostID string) (Plan, error) {
+	return decodePlan(raw, digest, hostID, false)
+}
+
+func decodePlan(raw, digest, hostID string, previewOnly bool) (Plan, error) {
 	var p Plan
 	if len(raw) > 2*1024*1024 || Digest(raw) != digest || json.Unmarshal([]byte(raw), &p) != nil {
 		return p, fmt.Errorf("invalid frozen expansion payload")
 	}
-	if err := p.Validate(); err != nil {
+	if err := p.validate(previewOnly); err != nil {
 		return p, err
 	}
 	if hostID == p.CandidateHostID {
@@ -144,6 +148,10 @@ func Digest(raw string) string {
 	return hex.EncodeToString(value[:])
 }
 func (p Plan) Validate() error {
+	return p.validate(false)
+}
+
+func (p Plan) validate(previewOnly bool) error {
 	policy := p.ResourcePolicy
 	if policy.MinAvailableMemoryMB < 1 || policy.MinAvailableMemoryMB > 1048576 || policy.OSReserveMB < 1 || policy.OSReserveMB > 1048576 || policy.MinDiskGB < 1 || policy.MinDiskGB > 1048576 || policy.MinInodes < 1 || policy.MinInodes > 1000000000 || len(policy.AllowedJavaMajors) == 0 || len(policy.AllowedJavaMajors) > 8 {
 		return fmt.Errorf("bounded reviewed resource policy required")
@@ -181,7 +189,7 @@ func (p Plan) Validate() error {
 	if p.Features["metadata.version"] < 1 || (p.QuorumMode == "DYNAMIC" && p.Features["kraft.version"] < 1) || (p.QuorumMode == "STATIC" && p.Features["kraft.version"] != 0) {
 		return fmt.Errorf("quorum mode differs from observed finalized features")
 	}
-	if p.QuorumMode == "STATIC" && !p.MaintenanceAcknowledged {
+	if !previewOnly && p.QuorumMode == "STATIC" && !p.MaintenanceAcknowledged {
 		return fmt.Errorf("static expansion requires explicit reviewed maintenance acknowledgement")
 	}
  if p.DeploymentSettings!=nil&&(layout.Overlap(p.DeploymentSettings.ConfigDirectory,p.ParcelDir)||layout.Overlap(p.DeploymentSettings.InstallPath,p.ParcelDir)){return fmt.Errorf("candidate configuration/installation overlaps cached Kafka parcels")}

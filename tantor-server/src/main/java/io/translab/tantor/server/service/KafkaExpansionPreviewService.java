@@ -29,17 +29,21 @@ public class KafkaExpansionPreviewService {
         return view(task,frozen,"RUNNING",collected.expiresAt(),"Checking both the selected process layout and the approved candidate runtime; no deployment changes.");
     }
     public Review review(UUID clusterId,UUID previewId){
-        var task=task(clusterId,previewId);Map<String,String> params=parameters(task);var frozen=KafkaExpansionPlan.read(mapper,params.get("expansion_plan"),params.get("plan_digest"));Instant expires=parse(params.get("preview_expires_at"));
+        var task=task(clusterId,previewId);Map<String,String> params=parameters(task);var frozen=KafkaExpansionPlan.readPreview(mapper,params.get("expansion_plan"),params.get("plan_digest"));Instant expires=parse(params.get("preview_expires_at"));
         if(!task.getHostId().equals(frozen.plan().candidateHostId())||!clusterId.equals(frozen.plan().clusterId()))throw conflict("Preflight belongs to a different expansion scope.");
         if(!expires.isAfter(Instant.now()))return view(task,frozen,"EXPIRED",expires,"Refresh common and participant checks before deployment.");
         if(Set.of("PENDING","IN_PROGRESS","RUNNING").contains(task.getStatus()))return view(task,frozen,"RUNNING",expires,"Waiting for candidate layout and runtime verification.");
         if(!"SUCCESS".equals(task.getStatus()))return view(task,frozen,"BLOCKED",expires,candidateFailure(task));
         validateCapability(task,frozen,params,expires);
         var current=collector.collect(clusterId,frozen.plan().operationId(),input(params));if(!current.frozen().plan().contextHash().equals(frozen.plan().contextHash()))return view(task,frozen,"STALE",expires,"Cluster, host, profile, artifact or participant context changed. Run fresh checks.");
+        if (!expires.isAfter(Instant.now())) return view(task,frozen,"EXPIRED",expires,"Readiness expired during final validation. Run precheck again.");
         return view(task,frozen,"PASS",expires,policy.isExecutionEnabled()?"Common checks, approved participant runtimes, live quorum baseline and candidate layout verified.":"Readiness passed. Execution remains held until collective release acceptance passes.");
     }
     public KafkaExpansionPlan.Frozen requireReady(UUID clusterId,UUID previewId,String contextHash){
-        var review=review(clusterId,previewId);if(!"PASS".equals(review.status())||!review.executionEnabled()||!Objects.equals(contextHash,review.contextHash()))throw conflict("A fresh successful released expansion review is required.");var params=parameters(task(clusterId,previewId));return KafkaExpansionPlan.read(mapper,params.get("expansion_plan"),params.get("plan_digest"));
+        var review=review(clusterId,previewId);if(!"PASS".equals(review.status())||!review.executionEnabled()||!Objects.equals(contextHash,review.contextHash()))throw conflict("A fresh successful released expansion review is required.");var params=parameters(task(clusterId,previewId));return KafkaExpansionPlan.readPreview(mapper,params.get("expansion_plan"),params.get("plan_digest"));
+    }
+    public KafkaExpansionPlan.Frozen confirmMaintenance(KafkaExpansionPlan.Frozen reviewed) {
+        return reviewed.plan().withMaintenanceConfirmation().freeze(mapper);
     }
     private void validateCapability(Task task,KafkaExpansionPlan.Frozen frozen,Map<String,String> params,Instant expires){
         try{if(task.getLogOutput()==null||task.getLogOutput().length()>32768)throw conflict("Bounded candidate capability evidence required.");var proof=mapper.readTree(task.getLogOutput());Instant observed=parse(proof.path("observedAt").asText());var commands=new HashSet<String>();proof.path("supportedCommands").forEach(c->commands.add(c.asText()));

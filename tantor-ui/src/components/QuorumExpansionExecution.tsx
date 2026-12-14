@@ -1,6 +1,6 @@
-import { ControllerPhase, DowntimeContext } from './ControllerPrecheckState';
+import { ControllerPhase } from './ControllerPrecheckState';
 import { AddNodePrecheckProgress } from './AddNodePrecheckStatus';
-import { useContext, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { ReadinessPreview } from '../hooks/useAddNodeReadiness';
 
@@ -21,9 +21,7 @@ export function QuorumExpansionExecution(props: Props) {
 
 function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPreview, runtimeTaskIds, expectedParticipants, maintenanceRequired, acknowledgedControllerCount }: Props) {
   const navigate = useNavigate();
-  const { confirmedAtStart, confirmed } = useContext(DowntimeContext);
-  const acknowledged = maintenanceRequired && confirmedAtStart;
-  const canDeploy = !maintenanceRequired || (acknowledged && confirmed);
+  const [acknowledged, setAcknowledged] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -36,7 +34,7 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
   const validReview = (value: Review) => value?.schemaVersion === 'add-quorum-review/v1' && value.clusterId === clusterId
     && value.hostId === hostId && /^[a-f0-9-]{36}$/.test(value.previewId) && /^[a-f0-9]{64}$/.test(value.contextHash)
     && Number.isFinite(Date.parse(value.expiresAt)) && ['RUNNING', 'PASS', 'BLOCKED', 'EXPIRED', 'STALE'].includes(value.status)
-    && typeof value.executionEnabled === 'boolean' && typeof value.message === 'string' && value.proposedPlan?.layout === layout
+    && typeof value.executionEnabled === 'boolean' && typeof value.message === 'string' && value.proposedPlan?.layout === layout && value.proposedPlan.quorumMode === (maintenanceRequired ? 'STATIC' : 'DYNAMIC')
     && Array.isArray(value.proposedPlan.processes) && value.proposedPlan.processes.length === (layout === 'SEPARATE' ? 2 : 1);
   const previewId = review?.previewId;
   const polling = review?.status === 'RUNNING' && Date.parse(review.expiresAt) > now && !error;
@@ -62,13 +60,13 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
     && commonPreview.checks.filter(check => check.phase === 'COMMON').length === 21
     && commonPreview.checks.filter(check => check.phase === 'COMMON').every(check => check.status === 'PASS'));
   const brokerChecksPassed = layout !== 'SEPARATE' || commonPreview?.status === 'PASS';
-  const readyToCheck = commonFresh && brokerChecksPassed && expectedParticipants > 0 && runtimeTaskIds.length === expectedParticipants && (!maintenanceRequired || acknowledged);
+  const readyToCheck = commonFresh && brokerChecksPassed && expectedParticipants > 0 && runtimeTaskIds.length === expectedParticipants;
   const check = useEffectEvent(async () => {
     if (!readyToCheck || busy || !commonPreview) return;
     const abort = new AbortController(); request.current = abort; setBusy(true); setError(''); setReview(null);
     try {
       const response = await fetch(`${base}/previews`, { method: 'POST', signal: abort.signal, headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ hostId, layout, commonPreviewId: commonPreview.previewId, runtimeTaskIds, brokerRack, maintenanceAcknowledged: acknowledged }) });
+        body: JSON.stringify({ hostId, layout, commonPreviewId: commonPreview.previewId, runtimeTaskIds, brokerRack }) });
       const body = await response.json();
       if (!response.ok) throw new Error(body?.message || 'Expansion preflight could not be requested.');
       if (!validReview(body)) throw new Error('Unmatched expansion preflight response.');
@@ -86,13 +84,16 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
     return () => clearTimeout(start);
   }, [readyToCheck]);
   const fresh = Boolean(review && Date.parse(review.expiresAt) > now);
+  const remainingSeconds = review ? Math.max(0, Math.ceil((Date.parse(review.expiresAt) - now) / 1000)) : 0;
+  const passed = fresh && review?.status === 'PASS' && readyToCheck;
+  const canDeploy = passed && review?.executionEnabled && (!maintenanceRequired || acknowledged);
   const deploy = async () => {
-    if (!review || !canDeploy || !fresh || !readyToCheck || review.status !== 'PASS' || !review.executionEnabled || busy) return;
+    if (!review || !canDeploy || busy || Date.parse(review.expiresAt) <= Date.now()) return;
     const abort = new AbortController(); request.current = abort; setBusy(true); setError('');
     try {
       const response = await fetch(base, { method: 'POST', signal: abort.signal,
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey.current },
-        body: JSON.stringify({ previewId: review.previewId, contextHash: review.contextHash, acknowledgedControllerCount }) });
+        body: JSON.stringify({ previewId: review.previewId, contextHash: review.contextHash, acknowledgedControllerCount, maintenanceAcknowledged: acknowledged }) });
       const body = await response.json();
       if (!response.ok) throw new Error(body?.message || 'Expansion could not be submitted.');
       if (!/^[a-f0-9-]{36}$/.test(body?.jobId) || !/^[a-f0-9-]{36}$/.test(body?.operationId)) throw new Error('The deployment response is incomplete. Retry to recover the same operation.');
@@ -105,14 +106,16 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
     : !review || polling ? 'RUNNING' : review.status === 'PASS' ? 'SUCCESS' : 'FAILED';
   return <section aria-label="Expansion execution review">
     <ControllerPhase value={phase} />
-    {maintenanceRequired && !acknowledged && <p role="alert" className="add-node-notice warning">
-      Quorum mode changed. Go back and reopen Preview to confirm downtime before running checks.
-    </p>}
+    {maintenanceRequired && passed && <label className="cd-risk-ack">
+      <input type="checkbox" disabled={busy} checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />
+      <span>I have scheduled downtime for the existing brokers and controllers.</span>
+    </label>}
     <AddNodePrecheckProgress running={phase === 'RUNNING'} />
-    {review && !error && !(polling && fresh) && <><p role="status">{fresh && review.status === 'PASS' ? 'Precheck successful' : fresh ? review.status : 'EXPIRED'} · {review.message}</p>
-      {review.status === 'PASS' && !review.executionEnabled && <p>Execution remains held until release acceptance is complete.</p>}
+    {review && !error && !(polling && fresh) && <><p role="status">{fresh && review.status === 'PASS' ? 'Precheck successful' : fresh ? review.status : 'EXPIRED'} · {fresh ? review.message : 'Run precheck again before deploying.'}</p>
+      {passed && <p role="timer">Precheck valid for {Math.floor(remainingSeconds / 60)}m {remainingSeconds % 60}s</p>}
+      {passed && !review.executionEnabled && <p>Execution remains held until release acceptance is complete.</p>}
     </>}
     {error && <p role="alert" className="add-node-notice error">{error}</p>}
-    <button className="cd-primary-btn" disabled={busy || !canDeploy || !readyToCheck || !fresh || review?.status !== 'PASS' || !review.executionEnabled} onClick={() => void deploy()}>Deploy {layout === 'SEPARATE' ? 'broker and controller' : 'controller'}</button>
+    <button className="cd-primary-btn" disabled={busy || !canDeploy} onClick={() => void deploy()}>Deploy {layout === 'SEPARATE' ? 'broker and controller' : 'controller'}</button>
   </section>;
 }
