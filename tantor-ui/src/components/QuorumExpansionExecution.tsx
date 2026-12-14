@@ -1,6 +1,6 @@
-import { ControllerPhase } from './ControllerPrecheckState';
+import { ControllerPhase, DowntimeContext } from './ControllerPrecheckState';
 import { AddNodePrecheckProgress } from './AddNodePrecheckStatus';
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useContext, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { ReadinessPreview } from '../hooks/useAddNodeReadiness';
 
@@ -21,7 +21,9 @@ export function QuorumExpansionExecution(props: Props) {
 
 function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPreview, runtimeTaskIds, expectedParticipants, maintenanceRequired, acknowledgedControllerCount }: Props) {
   const navigate = useNavigate();
-  const [acknowledged, setAcknowledged] = useState(false);
+  const { confirmedAtStart, confirmed } = useContext(DowntimeContext);
+  const acknowledged = maintenanceRequired && confirmedAtStart;
+  const canDeploy = !maintenanceRequired || (acknowledged && confirmed);
   const [review, setReview] = useState<Review | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -85,7 +87,7 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
   }, [readyToCheck]);
   const fresh = Boolean(review && Date.parse(review.expiresAt) > now);
   const deploy = async () => {
-    if (!review || !fresh || !readyToCheck || review.status !== 'PASS' || !review.executionEnabled || busy) return;
+    if (!review || !canDeploy || !fresh || !readyToCheck || review.status !== 'PASS' || !review.executionEnabled || busy) return;
     const abort = new AbortController(); request.current = abort; setBusy(true); setError('');
     try {
       const response = await fetch(base, { method: 'POST', signal: abort.signal,
@@ -99,20 +101,18 @@ function ExecutionSession({ clusterId, hostId, layout, brokerRack = '', commonPr
     finally { if (!abort.signal.aborted) setBusy(false); }
   };
   const phase = error || !commonFresh || (review && !fresh) ? 'FAILED'
-    : maintenanceRequired && !acknowledged ? 'IDLE'
     : !readyToCheck ? 'FAILED'
     : !review || polling ? 'RUNNING' : review.status === 'PASS' ? 'SUCCESS' : 'FAILED';
   return <section aria-label="Expansion execution review">
     <ControllerPhase value={phase} />
-    {maintenanceRequired && !acknowledged && <label className="cd-risk-ack">
-      <input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />
-      <span>I have scheduled downtime for the existing brokers and controllers.</span>
-    </label>}
+    {maintenanceRequired && !acknowledged && <p role="alert" className="add-node-notice warning">
+      Quorum mode changed. Go back and reopen Preview to confirm downtime before running checks.
+    </p>}
     <AddNodePrecheckProgress running={phase === 'RUNNING'} />
     {review && !error && !(polling && fresh) && <><p role="status">{fresh && review.status === 'PASS' ? 'Precheck successful' : fresh ? review.status : 'EXPIRED'} · {review.message}</p>
       {review.status === 'PASS' && !review.executionEnabled && <p>Execution remains held until release acceptance is complete.</p>}
     </>}
     {error && <p role="alert" className="add-node-notice error">{error}</p>}
-    <button className="cd-primary-btn" disabled={busy || !readyToCheck || !fresh || review?.status !== 'PASS' || !review.executionEnabled} onClick={() => void deploy()}>Deploy {layout === 'SEPARATE' ? 'broker and controller' : 'controller'}</button>
+    <button className="cd-primary-btn" disabled={busy || !canDeploy || !readyToCheck || !fresh || review?.status !== 'PASS' || !review.executionEnabled} onClick={() => void deploy()}>Deploy {layout === 'SEPARATE' ? 'broker and controller' : 'controller'}</button>
   </section>;
 }

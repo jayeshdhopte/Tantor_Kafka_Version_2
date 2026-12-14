@@ -1,7 +1,7 @@
 import { AddNodePortCheck } from '../components/AddNodePortCheck';
 import { AddNodePackageStage } from '../components/AddNodePackageStage';
 import { AddNodePreview, AddNodePreviewHeader } from '../components/AddNodePreview';
-import { ControllerPrecheckContext, useControllerPrecheck } from '../components/ControllerPrecheckState';
+import { DowntimeContext, ControllerPrecheckContext, useControllerPrecheck } from '../components/ControllerPrecheckState';
 import { AddNodePrecheckStatus } from '../components/AddNodePrecheckStatus';
 import { packageStageAvailable, inheritedPortSettings, addNodeSettingsRequest, type DeploymentSettings } from '../utils/addNodeDeploymentSettings';
 import { AgentConnectivityModal } from '../components/AgentConnectivityModal';
@@ -71,7 +71,7 @@ function unavailableReason(host: Host, cluster: Cluster) {
 }
 
 async function readJson<T>(path: string, signal: AbortSignal): Promise<T> {
-  const response = await fetch(path, { signal });
+  const response = await fetch(path, { signal, cache: 'no-store' });
   const body = await response.json().catch(() => null);
   if (!response.ok) throw new Error(body?.message || body?.error || `Could not load inventory (${response.status}).`);
   if (body === null) throw new Error('The server returned an empty inventory response.');
@@ -163,13 +163,37 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
   const inventoryControllerCount = typeof cluster?.controllerCount === 'number' && cluster.controllerCount > 0 ? cluster.controllerCount : undefined;
   const controllerCount = liveControllerCount ?? inventoryControllerCount;
   const confirmationRequired = controllerCount === 1 || controllerCount === 2;
+  const needsPlan = step === 2 && role !== 'broker' && canPreview;
+  const [planRevision, setPlanRevision] = useState(0);
+  const [mode, setMode] = useState<'STATIC' | 'DYNAMIC' | 'ERROR'>();
+  const [confirmed, setConfirmed] = useState(false);
+  const [confirmedAtStart, setConfirmedAtStart] = useState(false);
+  useEffect(() => {
+    setMode(undefined);
+    setConfirmed(false);
+    setConfirmedAtStart(false);
+    if (!needsPlan) return;
+    const abort = new AbortController();
+    const url = '/api/v1/ui/clusters/' + encodeURIComponent(clusterId) + '/add-node/controller-plan?' + new URLSearchParams({ hostId });
+    void readJson<{ hostId: string; clusterId: string; quorumMode: string }>(url, abort.signal).then(plan => {
+      if (abort.signal.aborted) return;
+      if (plan.hostId !== hostId || plan.clusterId !== clusterId || (plan.quorumMode !== 'STATIC' && plan.quorumMode !== 'DYNAMIC')) {
+        setMode('ERROR');
+      } else setMode(plan.quorumMode);
+    }).catch(() => { if (!abort.signal.aborted) setMode('ERROR'); });
+    return () => abort.abort();
+  }, [needsPlan, clusterId, hostId, role, planRevision]);
+  const downtimeReady = !needsPlan || mode === 'DYNAMIC' || (mode === 'STATIC' && confirmed);
   const canPrecheck = canPreview && (!confirmationRequired || acknowledgedControllerCount === controllerCount);
   const controllerChecksPassed = ['B05', 'B10'].every(code =>
     readiness.preview?.checks.some(check => check.code === code && check.status === 'PASS'));
   const precheckPassed = readiness.commonPassed && (role === 'controller' ? controllerChecksPassed : readiness.brokerPassed);
   const controller = useControllerPrecheck(role !== 'broker' && canPrecheck && precheckPassed);
   const running = readiness.running || controller.running;
-  const runPrecheck = () => { if (canPrecheck && !running) void readiness.run(); };
+  const runPrecheck = () => { if (canPrecheck && downtimeReady && !running) {
+    setConfirmedAtStart(mode === 'STATIC' && confirmed);
+    void readiness.run();
+  } };
   const selectRole = (value: typeof role) => {
     setRole(value);
     setPreviewRevision(current => current + 1);
@@ -250,13 +274,21 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                     status={running ? 'RUNNING' : precheckPassed ? (role === 'broker' ? 'SUCCESS' : controller.phase) : readiness.preview || readiness.error ? 'FAILED' : 'IDLE'} />
                   {confirmationRequired && <div className={canPrecheck ? 'add-node-risk' : 'add-node-risk warning'}>
                     {!canPrecheck && <p>The existing quorum has {controllerCount} {controllerCount === 1 ? 'controller' : 'controllers'} and cannot tolerate the loss of a controller.</p>}
-                      <label className="cd-risk-ack"><input type="checkbox" checked={acknowledgedControllerCount === controllerCount}
+                      <label className="cd-risk-ack"><input type="checkbox" disabled={running} checked={acknowledgedControllerCount === controllerCount}
                         onChange={event => setAcknowledgedControllerCount(event.target.checked ? controllerCount : undefined)} />
                         I understand the current controller topology has reduced availability and want to continue.</label>
                   </div>}
+                  {needsPlan && !mode && <p role="status">Checking quorum mode…</p>}
+                  {needsPlan && mode === 'ERROR' && <div className="add-node-notice warning" role="alert">
+                    Could not confirm the quorum mode. <button className="cd-prereqs-check-btn" onClick={() => setPlanRevision(v => v + 1)}>Retry</button>
+                  </div>}
+                  {needsPlan && mode === 'STATIC' && <label className="cd-risk-ack">
+                    <input type="checkbox" disabled={running} checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+                    I have scheduled downtime for the existing brokers and controllers.
+                  </label>}
                   <section className="cd-panel add-node-prerequisites" aria-label="Prerequisites">
                   <div className="cd-panel-title"><h2>Prerequisites</h2>
-                  <button className="cd-prereqs-check-btn" disabled={!canPrecheck || running || stagingPackage} onClick={runPrecheck}><ShieldCheck size={16} /> {readiness.preview || readiness.error ? 'Run Precheck Again' : 'Run Precheck'}</button></div>
+                  <button className="cd-prereqs-check-btn" disabled={!canPrecheck || !downtimeReady || running || stagingPackage} onClick={runPrecheck}><ShieldCheck size={16} /> {readiness.preview || readiness.error ? 'Run Precheck Again' : 'Run Precheck'}</button></div>
                   <AddNodePrecheckStatus running={readiness.running} passed={precheckPassed}
                     expired={readiness.expired || ['EXPIRED', 'STALE'].includes(readiness.preview?.status ?? '')} error={readiness.error}
                     checks={readiness.preview?.checks.filter(check => role !== 'controller' || check.phase === 'COMMON' || ['B05', 'B10'].includes(check.code))} commonOnly={role !== 'broker'} />
@@ -264,11 +296,13 @@ function AddNodeWizard({ clusterId }: { clusterId: string }) {
                     base={`/api/v1/ui/clusters/${encodeURIComponent(clusterId)}/add-node/previews`}
                     previewId={readiness.preview.previewId}
                     eligible={!readiness.expired && packageStageAvailable(readiness.preview.status, readiness.preview.checks)}
-                    disabled={!canPrecheck || running} onReady={runPrecheck} onBusy={setStagingPackage} />}
+                    disabled={!canPrecheck || !downtimeReady || running} onReady={runPrecheck} onBusy={setStagingPackage} />}
+                  <DowntimeContext.Provider value={{ confirmedAtStart, confirmed }}>
                   <ControllerPrecheckContext.Provider value={controller.report} key={readiness.preview?.previewId}>
                   {canPrecheck && precheckPassed && role === 'separate' && <SeparateProcessAdditionPlanReview clusterId={clusterId} hostId={hostId} brokerRack={String(readiness.preview?.brokerPlan.brokerRack || '')} commonPreview={readiness.preview} acknowledgedControllerCount={acknowledgedControllerCount} />}
                   {canPrecheck && precheckPassed && role === 'controller' && <ControllerAdditionPlanReview clusterId={clusterId} hostId={hostId} commonPreview={readiness.preview} acknowledgedControllerCount={acknowledgedControllerCount} />}
                   </ControllerPrecheckContext.Provider>
+                  </DowntimeContext.Provider>
                   {canPrecheck && role === 'broker' && precheckPassed && readiness.preview && <BrokerAdditionPlanReview key={readiness.preview.previewId} clusterId={clusterId} preview={readiness.preview} acknowledgedControllerCount={acknowledgedControllerCount} />}
                   {(!canPrecheck || !precheckPassed) && <button className="cd-primary-btn" disabled>{role === 'broker' ? 'Deploy Node' : role === 'controller' ? 'Deploy controller' : 'Deploy broker and controller'}</button>}
                   </section>
