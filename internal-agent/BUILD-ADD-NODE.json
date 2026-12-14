@@ -1,12 +1,12 @@
 {
-  "version": "1.0.0-prod.17-dataservices.4-configchange.10-rollingrestart.1-livelogs.1-addnode.12.java-upgrade.1.java-system.1.java-separate.1.java-stop.1.java-runtime.1.http-logs.1.producerips.2.stage.1.java-progress.1.java-shared.1.java-crossrollback.1.readiness.1",
-  "source_commit": "ce318ea98cb97cbcd35b376f86a10e6d03413a17",
-  "build_date_utc": "2026-12-09T10:45:10Z",
+  "version": "1.0.0-prod.17-dataservices.4-configchange.10-rollingrestart.1-livelogs.1-addnode.12.java-upgrade.1.java-system.1.java-separate.1.java-stop.1.java-runtime.1.http-logs.1.producerips.2.stage.1.java-progress.1.java-shared.1.java-crossrollback.1.readiness.1.downtime.1",
+  "source_commit": "29c1257cf8f2efb7737f9ed3cb73dd16689bd800",
+  "build_date_utc": "2026-12-14T06:39:17Z",
   "go_version": "go version go1.24.2 windows/amd64",
   "checksums": {
-    "bin/tantor-agent-linux-amd64": "27fd8adc4aee8c77a06a76dd222e899bc51599a8b497f8dd4b6411b1fe83fe02",
-    "bin/tantor-agent-linux-arm64": "2ceb3af0802f53458bbf863035c92365fb517cb72e7d4f9716609b2aac007559",
-    "source-readiness.1-ce318ea9.tar.gz": "5456ad5f4b3ecf45b536ca79e673bbcc2927581d84069780cb496e79dba760cb"
+    "bin/tantor-agent-linux-amd64": "0aa198f75d9ccb3bc94b1ce228c00f39ed92a50fb637673c4efc00141aea8456",
+    "bin/tantor-agent-linux-arm64": "e6ec6c1202ea6f84c14c51ead303e2b908330c958fc024f43fa45c405e7adbc8",
+    "source-downtime.1-29c1257c.tar.gz": "d8af628f28f2e07a590d58b78c36b26c93f863da3fcfc7123f34c75262a8f0b0"
   },
   "deployment_status": "HELD_NOT_INSTALLED",
   "new_commands": [
